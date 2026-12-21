@@ -152,8 +152,20 @@ function startInput() {
 }
 
 // ---------- main host ----------
+function livePid() {
+    let pid; try { pid = parseInt(fs.readFileSync(PIDFILE, 'utf8'), 10); } catch (e) { return 0; }
+    if (!pid) return 0;
+    try { process.kill(pid, 0); return pid; } catch (e) { return 0; }
+}
+
 function start(opts) {
     const cfg = ensureConfig(opts);
+    // Single-instance guard: one host per machine, so a system can't register itself twice.
+    const live = livePid();
+    if (live && live !== process.pid) {
+        console.log(`AeroSync host already running (pid ${live}) on this machine - one host per system. Run "aerosync-host stop" to replace it.`);
+        return;
+    }
     if (opts.show !== undefined) cfg.show = opts.show;
     printInfo(cfg);
     fs.writeFileSync(PIDFILE, String(process.pid));
@@ -269,6 +281,8 @@ function autostart(on) {
     console.log('Start it now in the background with:  aerosync-host bg');
 }
 function background() {
+    const live = livePid();
+    if (live) { console.log(`AeroSync host already running (pid ${live}). Use "aerosync-host status" or "aerosync-host stop".`); return; }
     const opts = { detached: true, stdio: 'ignore', windowsHide: true };
     if (process.platform === 'win32' && fs.existsSync(startupFile())) spawn('wscript.exe', [startupFile()], opts).unref();
     else spawn(process.execPath, [__filename, 'start'], opts).unref();

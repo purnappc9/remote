@@ -89,8 +89,13 @@
             if (!current()) return;
             if (err.type === 'unavailable-id') {
                 idRetries++;
-                status('id-busy', { tries: idRetries });
-                setTimeout(() => { if (current()) startPeer(); }, 4000);
+                // First few tries: usually our own previous registration still lingering after a
+                // restart, so reclaim it quickly. Persistent busy = another device is using this
+                // username; back off and surface it instead of flapping forever.
+                const quick = idRetries <= 4;
+                status('id-busy', { tries: idRetries, otherDevice: !quick });
+                if (idRetries === 5) log('username is in use by another device - stop that host or pick a different username');
+                setTimeout(() => { if (current()) startPeer(); }, quick ? 3000 : 30000);
                 return;
             }
             if (['network', 'socket-error', 'socket-closed', 'server-error'].includes(err.type)) {
