@@ -872,6 +872,16 @@ function handleMouseUp(e) {
     sendControl('mouse', { type: 'up', button, x, y });
 }
 
+function handleWheel(e) {
+    if (!isConnected || !isControlEnabled) return;
+    e.preventDefault();
+    let dy = e.deltaY;
+    if (e.deltaMode === 1) dy *= 16;        // delta in lines -> approx px
+    else if (e.deltaMode === 2) dy *= 100;  // delta in pages
+    dy = Math.max(-600, Math.min(600, Math.round(dy)));
+    if (dy) sendControl('mouse', { type: 'wheel', dy });
+}
+
 function handleContextMenu(e) {
     e.preventDefault(); // Prevent browser context menu on video
 }
@@ -1197,6 +1207,7 @@ function setupControlListeners() {
     remoteVideo.addEventListener('mousemove', handleMouseMove);
     remoteVideo.addEventListener('mousedown', handleMouseDown);
     remoteVideo.addEventListener('mouseup', handleMouseUp);
+    remoteVideo.addEventListener('wheel', handleWheel, { passive: false });
     remoteVideo.addEventListener('contextmenu', handleContextMenu);
     
     // Global touch fallback to show UI
