@@ -523,3 +523,5 @@ video {
 .secondary-btn.recording-active:hover {
     background: rgba(248, 81, 73, 0.2) !important;
 }
+
+#remote-video { touch-action: none; -webkit-user-select: none; user-select: none; }
