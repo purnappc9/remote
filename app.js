@@ -152,7 +152,9 @@ function renderSystems(devices, key) {
     systemsWrap.classList.remove('hidden');
 }
 let lastResolve = { typed: '', key: '' };
-async function resolveSystems(typed, key) {
+// autoIfSingle: only the one-tap (?go=1) link connects straight to a lone online system.
+// The normal flow always shows the list and waits for the user to pick.
+async function resolveSystems(typed, key, autoIfSingle = false) {
     const slug = userSlugOf(typed);
     if (!slug) { clientStatusText.textContent = 'Please enter a username or email'; clientStatusMsg.style.color = '#f85149'; return; }
     lastResolve = { typed, key };
@@ -173,7 +175,7 @@ async function resolveSystems(typed, key) {
     }
     renderSystems(devices, key);
     const online = devices.filter(d => d.online);
-    if (devices.length === 1 && online.length === 1) {
+    if (autoIfSingle && devices.length === 1 && online.length === 1) {
         clientStatusText.textContent = 'Connecting to ' + online[0].name + '...';
         if (saveDeviceCheck.checked) saveDevice(online[0].id, key, online[0].name);
         connectToHost(online[0].id, key, false);
@@ -1305,7 +1307,7 @@ autoConnectCheck.checked = lsGet(LS_AUTO, false) === true;
             if (hostKeyInput && q.get('k')) hostKeyInput.value = q.get('k');
             if (q.get('go') === '1') {
                 const go = (n) => {
-                    if (peer && peer.open) resolveSystems(u, q.get('k') || '');
+                    if (peer && peer.open) resolveSystems(u, q.get('k') || '', true);
                     else if (n < 60) setTimeout(() => go(n + 1), 250);
                 };
                 go(0);
