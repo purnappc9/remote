@@ -28,6 +28,13 @@ function token(n, alphabet) {
 }
 function newId() { return 'as-' + token(10, 'abcdefghjkmnpqrstuvwxyz23456789'); }
 function newKey() { return token(10, 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'); }
+// Friendly username/email -> stable peer id (same transform the web client uses).
+function aeroId(raw) {
+    raw = (raw || '').trim().toLowerCase();
+    if (/^(as|u)-[a-z0-9-]+$/.test(raw)) return raw;
+    const slug = raw.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+    return slug ? 'u-' + slug : '';
+}
 
 function loadConfig() {
     try { return JSON.parse(fs.readFileSync(CONFIG, 'utf8')); } catch (e) { return null; }
@@ -40,7 +47,9 @@ function saveConfig(c) {
 function ensureConfig(opts) {
     let c = loadConfig();
     if (!c) {
-        c = { id: newId(), key: newKey(), name: (opts.name || os.hostname()).slice(0, 40), turn: '', signaling: '', forceRelay: false,
+        const uname = (opts.user || '').trim();
+        c = { id: aeroId(uname) || newId(), username: uname, key: newKey(), name: (opts.name || uname || os.hostname()).slice(0, 40),
+              turn: '', signaling: '', forceRelay: false,
               allowControl: true, fps: 15, port: 47811, captureSource: 'Entire screen', browser: '' };
         saveConfig(c);
         c.__new = true;
@@ -110,9 +119,10 @@ function findBrowser(cfg) {
 function printInfo(c) {
     console.log('');
     console.log('  AeroSync host  ' + c.name);
+    if (c.username) console.log('  Username    : ' + c.username + '   <- others connect by typing this');
     console.log('  ID          : ' + c.id);
     console.log('  Access Key  : ' + (c.key || '(none - ID alone connects)'));
-    console.log('  Connect from: ' + WEB_CLIENT + '  (Client -> enter ID + Key)');
+    console.log('  Connect from: ' + WEB_CLIENT + '  (Client -> enter ' + (c.username ? 'the username' : 'the ID') + ' + Key)');
     console.log('  TURN        : ' + (c.turn ? 'configured' : 'not set (needed behind strict firewall/VPN: aerosync-host set-turn "...")'));
     console.log('');
 }
@@ -292,6 +302,7 @@ function help() {
   aerosync-host config <key> <value>   name, fps, port, captureSource, browser, allowControl, forceRelay
   aerosync-host new-key         rotate the Access Key (saved devices must update)
   aerosync-host no-key          remove the Access Key (connect with the ID alone)
+  aerosync-host set-user <name> connect by a username/email instead of the random ID
 
   Options: --name "<device name>"  --port <n>  --show (show the capture window for debugging)
   Connect from ${WEB_CLIENT}`);
@@ -302,6 +313,7 @@ function parseArgs(argv) {
     for (let i = 0; i < argv.length; i++) {
         const a = argv[i];
         if (a === '--name') opts.name = argv[++i];
+        else if (a === '--user') opts.user = argv[++i];
         else if (a === '--port') opts.port = parseInt(argv[++i], 10);
         else if (a === '--show') opts.show = true;
         else if (a === '--no-key') opts.noKey = true;
@@ -318,6 +330,7 @@ switch (cmd) {
     case 'start': start(opts); break;
     case 'setup': {
         const c = ensureConfig(opts);
+        if (opts.user) { const nu = opts.user.trim(); const nid = aeroId(nu); if (nid) { c.username = nu; c.id = nid; delete c.__new; saveConfig(c); } }
         if (opts.name && c.name !== opts.name) { c.name = opts.name.slice(0, 40); delete c.__new; saveConfig(c); }
         if (opts.noKey) { c.key = ''; delete c.__new; saveConfig(c); }
         printInfo(c);
@@ -351,6 +364,10 @@ switch (cmd) {
         if (['allowControl', 'forceRelay', 'show'].includes(k)) v = /^(1|true|on|yes)$/i.test(v);
         c[k] = v; delete c.__new; saveConfig(c); console.log(`${k} = ${JSON.stringify(v)}`); break; }
     case 'no-key': { const c = ensureConfig(opts); c.key = ''; delete c.__new; saveConfig(c); console.log('Access Key cleared - anyone with the ID can connect. Restart: aerosync-host stop && aerosync-host bg'); break; }
+    case 'set-user': { const c = ensureConfig(opts); const nu = pos.slice(1).join(' ').trim(); const nid = aeroId(nu);
+        if (!nid) { console.log('Usage: aerosync-host set-user <username-or-email>'); process.exit(1); }
+        c.username = nu; c.id = nid; delete c.__new; saveConfig(c); printInfo(c);
+        console.log('Others now connect by typing: ' + nu + '   Restart: aerosync-host stop && aerosync-host bg'); break; }
     case 'new-key': { const c = ensureConfig(opts); c.key = newKey(); delete c.__new; saveConfig(c); printInfo(c); console.log('Restart the host to apply.'); break; }
     case 'version': console.log(VERSION); break;
     default: help();

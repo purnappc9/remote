@@ -53,6 +53,16 @@ function getSignalingList() {
     return list.concat(DEFAULT_SIGNALING);
 }
 
+// Turn a friendly username/email into a stable PeerJS id. Idempotent for ids we already made,
+// so pasting an existing "as-..." / "u-..." id still works. Both host and client run this on the
+// same input, so typing the same username/email on both sides resolves to the same id.
+function aeroId(raw) {
+    raw = (raw || '').trim().toLowerCase();
+    if (/^(as|u)-[a-z0-9-]+$/.test(raw)) return raw;
+    const slug = raw.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+    return slug ? 'u-' + slug : '';
+}
+
 let signalingStatus = 'checking'; // 'ok' | 'blocked' | 'checking'
 
 const roleSelectionOverlay = document.getElementById('role-selection-overlay');
@@ -90,6 +100,7 @@ const hostRegisteredBox = document.getElementById('host-registered');
 const hostKeyDisplay = document.getElementById('host-key-display');
 const hostRegName = document.getElementById('host-reg-name');
 const hostDeviceNameInput = document.getElementById('host-device-name');
+const hostUsernameInput = document.getElementById('host-username');
 const registerDeviceBtn = document.getElementById('register-device-btn');
 const unregisterDeviceBtn = document.getElementById('unregister-device-btn');
 const copyHostInfoBtn = document.getElementById('copy-host-info-btn');
@@ -548,14 +559,15 @@ function connectToHost(hostId, key, isAuto = false) {
 }
 
 connectBtn.addEventListener('click', () => {
-    const hostId = hostIdInput.value.trim();
+    const typed = hostIdInput.value.trim();
+    const hostId = aeroId(typed);
     const key = hostKeyInput.value.trim();
     if (!hostId) {
-        clientStatusText.textContent = 'Please enter a valid Host ID';
+        clientStatusText.textContent = 'Please enter a username, email, or ID';
         clientStatusMsg.style.color = '#f85149';
         return;
     }
-    if (saveDeviceCheck.checked) saveDevice(hostId, key, deviceNameInput.value.trim());
+    if (saveDeviceCheck.checked) saveDevice(hostId, key, deviceNameInput.value.trim() || typed);
     connectToHost(hostId, key, false);
 });
 
@@ -613,10 +625,14 @@ function renderHostRegistration() {
 
 registerDeviceBtn.addEventListener('click', () => {
     if (localStream) { alert('Stop sharing first, then register.'); return; }
+    const uname = hostUsernameInput ? hostUsernameInput.value.trim() : '';
+    const unameId = aeroId(uname);
+    const id = unameId || ('as-' + randomToken(10, 'abcdefghjkmnpqrstuvwxyz23456789'));
     const reg = {
-        id: 'as-' + randomToken(10, 'abcdefghjkmnpqrstuvwxyz23456789'),
+        id,
         key: randomToken(10, 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'),
-        name: (hostDeviceNameInput.value.trim() || 'My device').slice(0, 40)
+        name: (hostDeviceNameInput.value.trim() || uname || 'My device').slice(0, 40),
+        username: uname
     };
     lsSet(LS_HOST_REG, reg);
     renderHostRegistration();

@@ -26,9 +26,9 @@
         <div class="glass-panel">
             <button class="back-btn" id="client-back-btn">← Back</button>
             <h1>Connect to Remote Host</h1>
-            <p>Enter the Host Connection ID</p>
+            <p>Enter the host's username, email, or ID</p>
             <div class="input-group">
-                <input type="text" id="host-id-input" placeholder="e.g. 1a2b-3c4d">
+                <input type="text" id="host-id-input" placeholder="username, email, or ID">
                 <button id="connect-btn">Connect</button>
             </div>
             <div style="margin-top: 10px; text-align: left;">
@@ -105,9 +105,10 @@
             <div class="id-display-box" id="web-host-id-display">Generating...</div>
             <div id="host-register-box" style="margin-bottom: 1rem; text-align: left; font-size: 0.8rem; color: #c9d1d9;">
                 <div id="host-unregistered">
+                    <input type="text" id="host-username" placeholder="Username or email (how others connect)" maxlength="60" style="width:100%; box-sizing:border-box; margin-bottom:6px;">
                     <input type="text" id="host-device-name" placeholder="Device name (e.g. Home PC)" maxlength="40" style="width:100%; box-sizing:border-box; margin-bottom:6px;">
                     <button id="register-device-btn" class="menu-btn" style="width:100%;">Register this device</button>
-                    <p style="font-size:0.7rem; color:#8b949e; margin-top:5px;">Gives this device a permanent ID and a secret Access Key so other devices can save it and reconnect without a new ID each time.</p>
+                    <p style="font-size:0.7rem; color:#8b949e; margin-top:5px;">Pick a username or email and others connect by typing it — no need to share a random ID. Leave it blank to get a random ID instead. You also get a secret Access Key.</p>
                 </div>
                 <div id="host-registered" class="hidden">
                     <div>Registered as <strong id="host-reg-name"></strong></div>
