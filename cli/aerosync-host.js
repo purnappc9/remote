@@ -74,6 +74,50 @@ function startRoster(cfg) {
     if (rosterTimer.unref) rosterTimer.unref();
 }
 
+// ---- auto-update: keep the host current from npm, with no interaction ----
+function semverGt(a, b) {
+    const pa = String(a).split('.').map(n => parseInt(n, 10) || 0);
+    const pb = String(b).split('.').map(n => parseInt(n, 10) || 0);
+    for (let i = 0; i < 3; i++) { if ((pa[i] || 0) > (pb[i] || 0)) return true; if ((pa[i] || 0) < (pb[i] || 0)) return false; }
+    return false;
+}
+function npmCmd() { return process.platform === 'win32' ? 'npm.cmd' : 'npm'; }
+function relaunch() {
+    try { fs.unlinkSync(PIDFILE); } catch (e) {}
+    try { spawn(process.execPath, [__filename, 'start'], { detached: true, stdio: 'ignore', windowsHide: true }).unref(); } catch (e) {}
+    setTimeout(() => process.exit(0), 500);
+}
+function checkUpdate(cfg) {
+    if (cfg && (cfg.autoUpdate === false || cfg.autoUpdate === 'false')) return;
+    try {
+        const req = https.get({ host: 'registry.npmjs.org', path: '/aerosync-host/latest', headers: { Accept: 'application/json' }, timeout: 10000 }, r => {
+            let d = ''; r.on('data', c => d += c);
+            r.on('end', () => {
+                try {
+                    const latest = JSON.parse(d).version;
+                    if (latest && semverGt(latest, VERSION)) {
+                        log('auto-update: ' + VERSION + ' -> ' + latest + ', installing...');
+                        const res = spawnSync(npmCmd(), ['install', '-g', 'aerosync-host@' + latest], { stdio: 'ignore', timeout: 180000, shell: process.platform === 'win32' });
+                        if (res.status === 0) { log('auto-update installed ' + latest + ', restarting'); relaunch(); }
+                        else log('auto-update failed (will retry later)');
+                    }
+                } catch (e) {}
+            });
+        });
+        req.on('error', () => {}); req.on('timeout', () => req.destroy());
+    } catch (e) {}
+}
+function startAutoUpdate(cfg) {
+    checkUpdate(cfg);
+    const t = setInterval(() => checkUpdate(loadConfig() || cfg), 6 * 3600 * 1000);
+    if (t.unref) t.unref();
+}
+function forceUpdate() {
+    console.log('Updating aerosync-host to the latest version...');
+    const res = spawnSync(npmCmd(), ['install', '-g', 'aerosync-host@latest'], { stdio: 'inherit', shell: process.platform === 'win32' });
+    console.log(res.status === 0 ? 'Updated. Run "aerosync-host stop" then "aerosync-host bg" to apply.' : 'Update failed.');
+}
+
 function loadConfig() {
     try { return JSON.parse(fs.readFileSync(CONFIG, 'utf8')); } catch (e) { return null; }
 }
@@ -209,6 +253,7 @@ function start(opts) {
     fs.writeFileSync(PIDFILE, String(process.pid));
     log(`device uid ${cfg.uid} | id ${deviceId(cfg)}${cfg.username ? ' | user ' + cfg.username : ''}`);
     startRoster(cfg);
+    startAutoUpdate(cfg);
 
     const pageToken = crypto.randomBytes(16).toString('hex');
     const port = opts.port || cfg.port || 47811;
@@ -362,11 +407,12 @@ function help() {
   aerosync-host bg              start in the background
   aerosync-host stop            stop the background host
   aerosync-host status          running? + last log lines
+  aerosync-host update          update now to the latest version (auto-updates on its own too)
   aerosync-host autostart on|off
   aerosync-host set-turn "<turn:user:pass@host:443?transport=tcp | JSON iceServers>"
   aerosync-host set-signaling "<host[:port][/path]>"
   aerosync-host use-server <code>  use your own Oracle relay (see server/setup-oracle.sh)
-  aerosync-host config <key> <value>   name, fps, port, captureSource, browser, allowControl, forceRelay
+  aerosync-host config <key> <value>   name, fps, port, captureSource, browser, allowControl, forceRelay, autoUpdate
   aerosync-host new-key         rotate the Access Key (saved devices must update)
   aerosync-host no-key          remove the Access Key (connect with the ID alone)
   aerosync-host set-user <name> connect by a username/email instead of the random ID
@@ -411,6 +457,7 @@ switch (cmd) {
     case 'bg': case 'background': ensureConfig(opts); background(); break;
     case 'stop': stop(); break;
     case 'status': status(); break;
+    case 'update': forceUpdate(); break;
     case 'autostart': autostart(pos[1] !== 'off'); break;
     case 'set-turn': { const c = ensureConfig(opts); const v = pos.slice(1).join(' ');
         if (v && !parseIceServers(v).length) { console.log('Could not parse that TURN value.'); process.exit(1); }
