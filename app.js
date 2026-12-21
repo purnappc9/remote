@@ -629,6 +629,7 @@ registerDeviceBtn.addEventListener('click', () => {
     const unameId = aeroId(uname);
     const id = unameId || ('as-' + randomToken(10, 'abcdefghjkmnpqrstuvwxyz23456789'));
     const reg = {
+        uid: (crypto.randomUUID ? crypto.randomUUID() : randomToken(32, 'abcdef0123456789')),
         id,
         key: randomToken(10, 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'),
         name: (hostDeviceNameInput.value.trim() || uname || 'My device').slice(0, 40),

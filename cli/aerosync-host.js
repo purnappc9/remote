@@ -48,11 +48,16 @@ function ensureConfig(opts) {
     let c = loadConfig();
     if (!c) {
         const uname = (opts.user || '').trim();
-        c = { id: aeroId(uname) || newId(), username: uname, key: newKey(), name: (opts.name || uname || os.hostname()).slice(0, 40),
+        c = { uid: crypto.randomUUID(), id: aeroId(uname) || newId(), username: uname, key: newKey(),
+              name: (opts.name || uname || os.hostname()).slice(0, 40),
               turn: '', signaling: '', forceRelay: false,
               allowControl: true, fps: 15, port: 47811, captureSource: 'Entire screen', browser: '' };
         saveConfig(c);
         c.__new = true;
+    } else if (!c.uid) {
+        // Backfill a stable support UID for installs made before this field existed.
+        c.uid = crypto.randomUUID();
+        saveConfig(c);
     }
     return c;
 }
@@ -119,6 +124,7 @@ function findBrowser(cfg) {
 function printInfo(c) {
     console.log('');
     console.log('  AeroSync host  ' + c.name);
+    console.log('  Device UID  : ' + c.uid + '   (stable id for support)');
     if (c.username) console.log('  Username    : ' + c.username + '   <- others connect by typing this');
     console.log('  ID          : ' + c.id);
     console.log('  Access Key  : ' + (c.key || '(none - ID alone connects)'));
@@ -151,6 +157,7 @@ function start(opts) {
     if (opts.show !== undefined) cfg.show = opts.show;
     printInfo(cfg);
     fs.writeFileSync(PIDFILE, String(process.pid));
+    log(`device uid ${cfg.uid} | id ${cfg.id}${cfg.username ? ' | user ' + cfg.username : ''}`);
 
     const pageToken = crypto.randomBytes(16).toString('hex');
     const port = opts.port || cfg.port || 47811;
