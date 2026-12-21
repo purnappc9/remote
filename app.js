@@ -2,12 +2,17 @@
 // is reliable, so for networks that block direct connections add your own TURN in Network Settings
 // (Metered / Twilio / Cloudflare / coturn). Ports 443 (TCP/TLS) get through most corporate firewalls.
 const COMMON_ICE_SERVERS = [
+    // AeroSync default relay (works across networks / behind firewalls, out of the box).
+    { urls: ['turns:turn.129-225-96-66.sslip.io:443?transport=tcp', 'turn:129.225.96.66:3478?transport=tcp', 'turn:129.225.96.66:3478'], username: 'aerosync', credential: 'ofvS1XgCx1dSon4GsXAN' },
     { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302', 'stun:global.stun.twilio.com:3478'] }
 ];
 
-// Signaling servers tried in order. First entry is the public PeerJS cloud (wss on 443).
-// A custom server (Network Settings) is tried first when configured.
-const DEFAULT_SIGNALING = [{ host: '0.peerjs.com', port: 443, path: '/', secure: true }];
+// Signaling servers tried in order. The AeroSync relay is the default; the public
+// PeerJS cloud is a fallback. A custom server (Network Settings) is tried first when configured.
+const DEFAULT_SIGNALING = [
+    { host: 'peer.129-225-96-66.sslip.io', port: 443, path: '/', secure: true },
+    { host: '0.peerjs.com', port: 443, path: '/', secure: true }
+];
 let signalingIndex = 0;
 let signalingRetries = 0;
 const MAX_SIGNALING_RETRIES = 6;

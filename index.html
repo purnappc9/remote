@@ -26,23 +26,24 @@
         <div class="glass-panel">
             <button class="back-btn" id="client-back-btn">← Back</button>
             <h1>Connect to Remote Host</h1>
-            <p>Enter the host's username, email, or ID</p>
+            <p>Enter the host's username (or email)</p>
             <div class="input-group">
-                <input type="text" id="host-id-input" placeholder="username, email, or ID">
+                <input type="text" id="host-id-input" placeholder="username or email">
                 <button id="connect-btn">Connect</button>
             </div>
-            <div style="margin-top: 10px; text-align: left;">
-                <input type="password" id="host-key-input" placeholder="Access Key (from a registered host)" autocomplete="off" style="width:100%; box-sizing:border-box;">
-                <div style="display:flex; align-items:center; gap:8px; margin-top:8px; font-size:0.8rem; color:#c9d1d9;">
+            <details style="margin-top: 10px; text-align: left; font-size: 0.8rem; color: #c9d1d9;">
+                <summary style="cursor: pointer; color: #58a6ff;">Options — access key &amp; save device</summary>
+                <input type="password" id="host-key-input" placeholder="Access Key (only if the host set one)" autocomplete="off" style="width:100%; box-sizing:border-box; margin-top:10px;">
+                <div style="display:flex; align-items:center; gap:8px; margin-top:8px;">
                     <input type="checkbox" id="save-device-check" style="width:auto; margin:0;">
                     <label for="save-device-check" style="margin:0;">Save this device</label>
                     <input type="text" id="device-name-input" placeholder="Name (e.g. Office PC)" maxlength="40" style="flex:1; min-width:0;">
                 </div>
-                <div style="display:flex; align-items:center; gap:8px; margin-top:8px; font-size:0.8rem; color:#c9d1d9;">
+                <div style="display:flex; align-items:center; gap:8px; margin-top:8px;">
                     <input type="checkbox" id="autoconnect-check" style="width:auto; margin:0;">
                     <label for="autoconnect-check" style="margin:0;">Auto-connect to the last saved device when this app opens</label>
                 </div>
-            </div>
+            </details>
             <div id="saved-devices-wrap" class="hidden" style="margin-top:14px; text-align:left;">
                 <div style="font-size:0.8rem; color:#8b949e; margin-bottom:6px;">Saved devices</div>
                 <div id="saved-devices"></div>
