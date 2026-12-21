@@ -1104,3 +1104,33 @@ autoConnectCheck.checked = lsGet(LS_AUTO, false) === true;
     pendingAutoDevice = dev;
     btnRoleClient.click();
 })();
+
+// ---- One-tap deep link: ?join=<url-safe base64 {s,i}>&u=<username>[&k=<key>][&go=1] ----
+// Pre-loads the relay (signaling + TURN) and the host username so a new device needs no manual setup.
+(function () {
+    try {
+        const q = new URLSearchParams(location.search);
+        const code = q.get('join');
+        if (code) {
+            const b = code.replace(/-/g, '+').replace(/_/g, '/');
+            const j = JSON.parse(decodeURIComponent(escape(atob(b))));
+            if (j && j.s) localStorage.setItem('aerosync_signaling', j.s);
+            if (j && j.i) localStorage.setItem('aerosync_custom_ice', JSON.stringify(j.i));
+        }
+        const u = q.get('u');
+        if (u) {
+            currentMode = 'client';
+            showOverlay(clientConnectionOverlay);
+            initPeer();
+            hostIdInput.value = u;
+            if (hostKeyInput && q.get('k')) hostKeyInput.value = q.get('k');
+            if (q.get('go') === '1') {
+                const go = (n) => {
+                    if (peer && peer.open) connectToHost(aeroId(u), q.get('k') || '', true);
+                    else if (n < 60) setTimeout(() => go(n + 1), 250);
+                };
+                go(0);
+            }
+        }
+    } catch (e) { console.warn('deeplink parse failed', e); }
+})();
