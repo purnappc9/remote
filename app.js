@@ -438,8 +438,8 @@ function initPeer(customId = null, isRetry = false) {
             
             if ('ontouchstart' in window || navigator.maxTouchPoints > 0) {
                 document.getElementById('mobile-controls').classList.remove('hidden');
-                toggleTrackpadVisibility(true);
                 isTouchDevice = true;
+                setMobileMode('direct'); // tap-the-screen control by default on phones
             }
             setupControlListeners();
         });
@@ -813,6 +813,85 @@ const showTrackpadBtn = document.getElementById('show-trackpad-btn');
 
 let isTouchDevice = false;
 let lastTouch = null;
+const modeBtn = document.getElementById('mobile-mode-btn');
+
+// ---- Direct touch mode: tap the remote screen to click there, drag to move the cursor,
+//      two-finger tap = right click, two-finger drag = scroll. Natural on phones. ----
+let touchMode = 'direct'; // 'direct' | 'trackpad'
+let dtStart = null, dtMoved = false, dtTwo = false, dtScrollY = 0;
+
+function pointToVideo(clientX, clientY) {
+    const rect = videoRect();
+    const vr = remoteVideo.videoWidth / remoteVideo.videoHeight;
+    const cr = rect.width / rect.height;
+    let dw = rect.width, dh = rect.height, ox = 0, oy = 0;
+    if (vr > cr) { dh = rect.width / vr; oy = (rect.height - dh) / 2; }
+    else { dw = rect.height * vr; ox = (rect.width - dw) / 2; }
+    return {
+        x: Math.max(0, Math.min(1, (clientX - rect.left - ox) / dw)),
+        y: Math.max(0, Math.min(1, (clientY - rect.top - oy) / dh))
+    };
+}
+function dtTouchStart(e) {
+    if (!isConnected || !isControlEnabled) return;
+    if (e.touches.length === 1) {
+        dtTwo = false; dtMoved = false;
+        const t = e.touches[0], p = pointToVideo(t.clientX, t.clientY);
+        dtStart = { x: p.x, y: p.y, t: Date.now(), cx: t.clientX, cy: t.clientY };
+        sendControl('mouse', { type: 'move', x: p.x, y: p.y });
+    } else if (e.touches.length === 2) {
+        dtTwo = true;
+        dtScrollY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+    }
+    e.preventDefault();
+}
+function dtTouchMove(e) {
+    if (!isConnected || !isControlEnabled) return;
+    if (dtTwo && e.touches.length === 2) {
+        const my = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+        const dy = my - dtScrollY; dtScrollY = my;
+        if (Math.abs(dy) > 1) sendControl('mouse', { type: 'wheel', dy: Math.round(dy * 8) });
+    } else if (e.touches.length === 1) {
+        const t = e.touches[0], p = pointToVideo(t.clientX, t.clientY);
+        if (dtStart && (Math.abs(t.clientX - dtStart.cx) > 6 || Math.abs(t.clientY - dtStart.cy) > 6)) dtMoved = true;
+        sendControl('mouse', { type: 'move', x: p.x, y: p.y });
+    }
+    e.preventDefault();
+}
+function dtTouchEnd(e) {
+    if (!isConnected || !isControlEnabled) return;
+    if (dtTwo) {
+        dtTwo = false;
+        if (!dtMoved && dtStart) {
+            sendControl('mouse', { type: 'move', x: dtStart.x, y: dtStart.y });
+            sendControl('mouse', { type: 'click', button: 'right', x: dtStart.x, y: dtStart.y });
+        }
+        return;
+    }
+    if (dtStart && !dtMoved && (Date.now() - dtStart.t) < 350) {
+        sendControl('mouse', { type: 'move', x: dtStart.x, y: dtStart.y });
+        sendControl('mouse', { type: 'click', button: 'left', x: dtStart.x, y: dtStart.y });
+    }
+    dtStart = null; dtMoved = false;
+}
+function setMobileMode(mode) {
+    touchMode = mode;
+    if (mode === 'direct') {
+        toggleTrackpadVisibility(false);
+        if (showTrackpadBtn) showTrackpadBtn.classList.add('hidden');
+        remoteVideo.addEventListener('touchstart', dtTouchStart, { passive: false });
+        remoteVideo.addEventListener('touchmove', dtTouchMove, { passive: false });
+        remoteVideo.addEventListener('touchend', dtTouchEnd, { passive: false });
+        if (modeBtn) modeBtn.textContent = '🖱️';
+    } else {
+        remoteVideo.removeEventListener('touchstart', dtTouchStart);
+        remoteVideo.removeEventListener('touchmove', dtTouchMove);
+        remoteVideo.removeEventListener('touchend', dtTouchEnd);
+        toggleTrackpadVisibility(true);
+        if (modeBtn) modeBtn.textContent = '👆';
+    }
+}
+if (modeBtn) modeBtn.addEventListener('click', () => setMobileMode(touchMode === 'direct' ? 'trackpad' : 'direct'));
 
 function toggleTrackpadVisibility(show) {
     if (show) {
@@ -1071,7 +1150,10 @@ function removeControlListeners() {
     remoteVideo.removeEventListener('contextmenu', handleContextMenu);
     
     window.removeEventListener('touchstart', handleGlobalTouch);
-    
+    remoteVideo.removeEventListener('touchstart', dtTouchStart);
+    remoteVideo.removeEventListener('touchmove', dtTouchMove);
+    remoteVideo.removeEventListener('touchend', dtTouchEnd);
+
     virtualTrackpad.removeEventListener('touchstart', handleTrackpadTouchStart);
     virtualTrackpad.removeEventListener('touchmove', handleTrackpadTouchMove);
     virtualTrackpad.removeEventListener('touchend', handleTrackpadTouchEnd);
