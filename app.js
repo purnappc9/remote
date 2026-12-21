@@ -63,7 +63,7 @@ function getSignalingList() {
 // same input, so typing the same username/email on both sides resolves to the same id.
 function aeroId(raw) {
     raw = (raw || '').trim().toLowerCase();
-    if (/^(as|u)-[a-z0-9-]+$/.test(raw)) return raw;
+    if (/^(as|u|s)-[a-z0-9-]+$/.test(raw)) return raw;
     const slug = raw.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
     return slug ? 'u-' + slug : '';
 }
@@ -107,7 +107,7 @@ const systemsRefresh = document.getElementById('systems-refresh');
 // ---- roster: list a user's systems (online/offline) from the relay ----
 function userSlugOf(v) { const a = aeroId(v); return a.indexOf('u-') === 0 ? a.slice(2) : ''; }
 // Anything already shaped like an id (u-… or as-…) is a direct code: connect straight to it, no picker, no re-slug.
-function isDeviceId(v) { return /^(as|u)-[a-z0-9-]+$/i.test((v || '').trim()); }
+function isDeviceId(v) { return /^(as|u|s)-[a-z0-9-]+$/i.test((v || '').trim()); }
 function rosterBase() { const s = getSignalingList()[0]; if (!s || !s.secure) return null; return 'https://' + s.host + (s.port && s.port !== 443 ? ':' + s.port : ''); }
 async function findSystems(slug) {
     const base = rosterBase(); if (!base) throw new Error('no roster');
@@ -196,6 +196,13 @@ const unregisterDeviceBtn = document.getElementById('unregister-device-btn');
 const copyHostInfoBtn = document.getElementById('copy-host-info-btn');
 
 const webHostIdDisplay = document.getElementById('web-host-id-display');
+const useSessionIdCheck = document.getElementById('use-session-id-check');
+// Which id the web host registers under: a one-time session code, or its saved username id.
+function chooseHostId() {
+    const reg = getHostReg();
+    if ((useSessionIdCheck && useSessionIdCheck.checked) || !reg) return generateShortId();
+    return reg.id;
+}
 const startShareBtn = document.getElementById('start-share-btn');
 const hostStatusMsg = document.getElementById('host-status-msg');
 const toggleControlBtn = document.getElementById('toggle-control-btn');
@@ -218,12 +225,12 @@ let mediaCall = null;
 let isConnected = false;
 
 function generateShortId() {
-    const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+    // Lowercase + 's-' prefix so the client accepts it verbatim (ids are case-sensitive;
+    // the old UPPERCASE unprefixed code got lowercased + 'u-' prepended by the client and broke).
+    const chars = 'abcdefghjkmnpqrstuvwxyz23456789'; // no ambiguous 0/o/1/l/i
     let id = '';
-    for (let i = 0; i < 6; i++) {
-        id += chars.charAt(Math.floor(Math.random() * chars.length));
-    }
-    return id.substring(0, 3) + '-' + id.substring(3, 6);
+    for (let i = 0; i < 6; i++) id += chars.charAt(Math.floor(Math.random() * chars.length));
+    return 's-' + id.substring(0, 3) + '-' + id.substring(3, 6);
 }
 
 // ---- Diagnostics: on-screen connection log (signaling, ICE candidates, ICE state) to debug firewall/VPN issues ----
@@ -290,8 +297,14 @@ btnRoleHost.addEventListener('click', () => {
     currentMode = 'host';
     showOverlay(webHostOverlay);
     const reg = getHostReg();
+    if (useSessionIdCheck) useSessionIdCheck.checked = !reg; // default: username if registered, session if not
     renderHostRegistration();
-    initPeer(reg ? reg.id : generateShortId());
+    initPeer(chooseHostId());
+});
+
+if (useSessionIdCheck) useSessionIdCheck.addEventListener('change', () => {
+    if (localStream) { alert('Stop sharing first, then switch ID mode.'); useSessionIdCheck.checked = !useSessionIdCheck.checked; return; }
+    initPeer(chooseHostId());
 });
 
 clientBackBtn.addEventListener('click', () => {
@@ -735,6 +748,7 @@ registerDeviceBtn.addEventListener('click', () => {
         username: uname
     };
     lsSet(LS_HOST_REG, reg);
+    if (useSessionIdCheck) useSessionIdCheck.checked = false; // just registered -> use the username id
     renderHostRegistration();
     initPeer(reg.id);
 });
@@ -743,6 +757,7 @@ unregisterDeviceBtn.addEventListener('click', () => {
     if (localStream) { alert('Stop sharing first, then unregister.'); return; }
     if (!confirm('Unregister this device? Saved copies on other devices will stop working.')) return;
     localStorage.removeItem(LS_HOST_REG);
+    if (useSessionIdCheck) useSessionIdCheck.checked = true; // no username now -> session id
     renderHostRegistration();
     initPeer(generateShortId());
 });
