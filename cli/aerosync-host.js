@@ -111,7 +111,7 @@ function printInfo(c) {
     console.log('');
     console.log('  AeroSync host  ' + c.name);
     console.log('  ID          : ' + c.id);
-    console.log('  Access Key  : ' + c.key);
+    console.log('  Access Key  : ' + (c.key || '(none - ID alone connects)'));
     console.log('  Connect from: ' + WEB_CLIENT + '  (Client -> enter ID + Key)');
     console.log('  TURN        : ' + (c.turn ? 'configured' : 'not set (needed behind strict firewall/VPN: aerosync-host set-turn "...")'));
     console.log('');
@@ -291,6 +291,7 @@ function help() {
   aerosync-host use-server <code>  use your own Oracle relay (see server/setup-oracle.sh)
   aerosync-host config <key> <value>   name, fps, port, captureSource, browser, allowControl, forceRelay
   aerosync-host new-key         rotate the Access Key (saved devices must update)
+  aerosync-host no-key          remove the Access Key (connect with the ID alone)
 
   Options: --name "<device name>"  --port <n>  --show (show the capture window for debugging)
   Connect from ${WEB_CLIENT}`);
@@ -303,6 +304,7 @@ function parseArgs(argv) {
         if (a === '--name') opts.name = argv[++i];
         else if (a === '--port') opts.port = parseInt(argv[++i], 10);
         else if (a === '--show') opts.show = true;
+        else if (a === '--no-key') opts.noKey = true;
         else if (a === '-h' || a === '--help') pos.unshift('help');
         else if (a === '-v' || a === '--version') pos.unshift('version');
         else pos.push(a);
@@ -317,6 +319,7 @@ switch (cmd) {
     case 'setup': {
         const c = ensureConfig(opts);
         if (opts.name && c.name !== opts.name) { c.name = opts.name.slice(0, 40); delete c.__new; saveConfig(c); }
+        if (opts.noKey) { c.key = ''; delete c.__new; saveConfig(c); }
         printInfo(c);
         autostart(true);
         stop();
@@ -347,6 +350,7 @@ switch (cmd) {
         if (['fps', 'port'].includes(k)) v = parseInt(v, 10);
         if (['allowControl', 'forceRelay', 'show'].includes(k)) v = /^(1|true|on|yes)$/i.test(v);
         c[k] = v; delete c.__new; saveConfig(c); console.log(`${k} = ${JSON.stringify(v)}`); break; }
+    case 'no-key': { const c = ensureConfig(opts); c.key = ''; delete c.__new; saveConfig(c); console.log('Access Key cleared - anyone with the ID can connect. Restart: aerosync-host stop && aerosync-host bg'); break; }
     case 'new-key': { const c = ensureConfig(opts); c.key = newKey(); delete c.__new; saveConfig(c); printInfo(c); console.log('Restart the host to apply.'); break; }
     case 'version': console.log(VERSION); break;
     default: help();
