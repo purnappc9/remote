@@ -1,0 +1,353 @@
+#!/usr/bin/env node
+// AeroSync headless host CLI.
+//   npm install -g github:purnappc9/remote     (or the release .tgz, see cli/README.md)
+//   aerosync-host                              first run registers this PC and prints the ID + Access Key
+'use strict';
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const http = require('http');
+const crypto = require('crypto');
+const { spawn, spawnSync } = require('child_process');
+const { WebSocketServer } = require('ws');
+
+const VERSION = require('../package.json').version;
+const HOME = path.join(os.homedir(), '.aerosync');
+const CONFIG = path.join(HOME, 'host.json');
+const LOGFILE = path.join(HOME, 'host.log');
+const PIDFILE = path.join(HOME, 'host.pid');
+const ROOT = path.join(__dirname, '..');
+const WEB_CLIENT = 'https://purnappc9.github.io/remote/';
+const DEFAULT_ICE = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302', 'stun:global.stun.twilio.com:3478'] }];
+const DEFAULT_SIGNALING = { host: '0.peerjs.com', port: 443, path: '/', secure: true };
+
+// ---------- helpers ----------
+function token(n, alphabet) {
+    const b = crypto.randomBytes(n);
+    return Array.from(b, x => alphabet[x % alphabet.length]).join('');
+}
+function newId() { return 'as-' + token(10, 'abcdefghjkmnpqrstuvwxyz23456789'); }
+function newKey() { return token(10, 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'); }
+
+function loadConfig() {
+    try { return JSON.parse(fs.readFileSync(CONFIG, 'utf8')); } catch (e) { return null; }
+}
+function saveConfig(c) {
+    fs.mkdirSync(HOME, { recursive: true });
+    fs.writeFileSync(CONFIG, JSON.stringify(c, null, 2));
+    try { fs.chmodSync(CONFIG, 0o600); } catch (e) {}
+}
+function ensureConfig(opts) {
+    let c = loadConfig();
+    if (!c) {
+        c = { id: newId(), key: newKey(), name: (opts.name || os.hostname()).slice(0, 40), turn: '', signaling: '', forceRelay: false,
+              allowControl: true, fps: 15, port: 47811, captureSource: 'Entire screen', browser: '' };
+        saveConfig(c);
+        c.__new = true;
+    }
+    return c;
+}
+
+function parseIceUrl(raw) {
+    raw = (raw || '').trim();
+    const m = raw.match(/^(stuns?|turns?):(?:([^:@\/]+):([^@\/]+)@)?(.+)$/i);
+    if (!m) return null;
+    const s = { urls: `${m[1].toLowerCase()}:${m[4]}` };
+    if (m[2]) { s.username = decodeURIComponent(m[2]); s.credential = decodeURIComponent(m[3]); }
+    return s;
+}
+function parseIceServers(raw) {
+    raw = (raw || '').trim();
+    if (!raw) return [];
+    if (raw[0] === '[' || raw[0] === '{') {
+        try { let j = JSON.parse(raw); if (j && !Array.isArray(j)) j = j.iceServers || [j]; return j.filter(x => x && x.urls); }
+        catch (e) { return []; }
+    }
+    return raw.split(/[\s,]+/).map(parseIceUrl).filter(Boolean);
+}
+function parseSignaling(raw) {
+    raw = (raw || '').trim();
+    if (!raw) return null;
+    const m = raw.match(/^(?:(wss?|https?):\/\/)?([^:\/]+)(?::(\d+))?(\/.*)?$/i);
+    if (!m) return null;
+    const secure = !m[1] || /^(wss|https)$/i.test(m[1]);
+    return { host: m[2], port: m[3] ? parseInt(m[3], 10) : (secure ? 443 : 80), path: m[4] || '/', secure };
+}
+
+let logStream = null;
+function log(msg) {
+    const line = `${new Date().toISOString()} ${msg}`;
+    console.log(line);
+    try {
+        if (!logStream) {
+            fs.mkdirSync(HOME, { recursive: true });
+            try { if (fs.statSync(LOGFILE).size > 2e6) fs.renameSync(LOGFILE, LOGFILE + '.old'); } catch (e) {}
+            logStream = fs.createWriteStream(LOGFILE, { flags: 'a' });
+        }
+        logStream.write(line + '\n');
+    } catch (e) {}
+}
+
+function findBrowser(cfg) {
+    if (cfg.browser && fs.existsSync(cfg.browser)) return cfg.browser;
+    const cands = [];
+    if (process.platform === 'win32') {
+        const pf = [process.env['ProgramFiles(x86)'], process.env.ProgramFiles, process.env.LOCALAPPDATA].filter(Boolean);
+        for (const base of pf) {
+            cands.push(path.join(base, 'Microsoft', 'Edge', 'Application', 'msedge.exe'));
+            cands.push(path.join(base, 'Google', 'Chrome', 'Application', 'chrome.exe'));
+        }
+    } else if (process.platform === 'darwin') {
+        cands.push('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge');
+    } else {
+        for (const b of ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser', 'microsoft-edge']) {
+            const r = spawnSync('which', [b]); if (r.status === 0) cands.push(r.stdout.toString().trim());
+        }
+    }
+    return cands.find(p => p && fs.existsSync(p)) || null;
+}
+
+function printInfo(c) {
+    console.log('');
+    console.log('  AeroSync host  ' + c.name);
+    console.log('  ID          : ' + c.id);
+    console.log('  Access Key  : ' + c.key);
+    console.log('  Connect from: ' + WEB_CLIENT + '  (Client -> enter ID + Key)');
+    console.log('  TURN        : ' + (c.turn ? 'configured' : 'not set (needed behind strict firewall/VPN: aerosync-host set-turn "...")'));
+    console.log('');
+}
+
+// ---------- input helper ----------
+function startInput() {
+    if (process.platform !== 'win32') { log('remote control: input injection is Windows-only for now; screen view still works'); return null; }
+    let child = null, ready = false, dead = false;
+    const run = () => {
+        child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(__dirname, 'input-win.ps1')],
+            { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+        child.stdout.on('data', d => { if (String(d).includes('ready')) { ready = true; log('remote control ready'); } });
+        child.stderr.on('data', d => log('input: ' + String(d).trim()));
+        child.on('exit', code => { ready = false; if (!dead) { log('input helper exited (' + code + '), restarting'); setTimeout(run, 2000); } });
+    };
+    run();
+    return {
+        send(msg) { if (ready && child && child.stdin.writable) child.stdin.write(JSON.stringify(msg) + '\n'); },
+        stop() { dead = true; try { child.kill(); } catch (e) {} }
+    };
+}
+
+// ---------- main host ----------
+function start(opts) {
+    const cfg = ensureConfig(opts);
+    if (opts.show !== undefined) cfg.show = opts.show;
+    printInfo(cfg);
+    fs.writeFileSync(PIDFILE, String(process.pid));
+
+    const pageToken = crypto.randomBytes(16).toString('hex');
+    const port = opts.port || cfg.port || 47811;
+    const origin = `http://127.0.0.1:${port}`;
+    const files = {
+        '/': ['host.html', 'text/html'], '/host.js': ['host.js', 'application/javascript'],
+    };
+    const input = cfg.allowControl === false ? null : startInput();
+    let lastBridge = 0, browser = null, stopping = false;
+
+    const server = http.createServer((req, res) => {
+        const u = new URL(req.url, origin);
+        const okToken = u.searchParams.get('t') === pageToken;
+        if (u.pathname === '/peerjs.min.js') {
+            res.writeHead(200, { 'Content-Type': 'application/javascript' });
+            return fs.createReadStream(path.join(ROOT, 'peerjs.min.js')).pipe(res);
+        }
+        if (files[u.pathname]) {
+            res.writeHead(200, { 'Content-Type': files[u.pathname][1], 'Cache-Control': 'no-store' });
+            return fs.createReadStream(path.join(__dirname, files[u.pathname][0])).pipe(res);
+        }
+        if (u.pathname === '/config.json' && okToken) {
+            const sigs = [parseSignaling(cfg.signaling), DEFAULT_SIGNALING].filter(Boolean);
+            res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+            return res.end(JSON.stringify({ id: cfg.id, key: cfg.key, fps: cfg.fps, allowControl: cfg.allowControl !== false,
+                forceRelay: !!cfg.forceRelay, signaling: sigs, iceServers: parseIceServers(cfg.turn).concat(DEFAULT_ICE) }));
+        }
+        res.writeHead(404); res.end();
+    });
+
+    // Local bridge: only our own page (same origin + per-run token) may talk to the host process.
+    const wss = new WebSocketServer({ noServer: true });
+    server.on('upgrade', (req, sock, head) => {
+        const u = new URL(req.url, origin);
+        if (u.pathname !== '/bridge' || u.searchParams.get('t') !== pageToken || req.headers.origin !== origin) { sock.destroy(); return; }
+        wss.handleUpgrade(req, sock, head, ws => wss.emit('connection', ws));
+    });
+    wss.on('connection', ws => {
+        lastBridge = Date.now();
+        ws.on('message', raw => {
+            lastBridge = Date.now();
+            let m; try { m = JSON.parse(raw); } catch (e) { return; }
+            if (m.kind === 'input') {
+                if (process.env.AEROSYNC_DEBUG) log('input ' + m.type + ' ' + JSON.stringify(m.action));
+                if (input) input.send({ type: m.type, action: m.action });
+            }
+            else if (m.kind === 'log') log('host: ' + m.msg);
+            else if (m.kind === 'status' && m.state === 'capture-failed')
+                log('hint: screen capture blocked. Try: aerosync-host config captureSource "Screen 1"  (multi-monitor) or run with --show');
+        });
+        const ping = setInterval(() => { try { ws.ping(); lastBridge = Date.now(); } catch (e) {} }, 15000);
+        ws.on('close', () => clearInterval(ping));
+    });
+
+    function launchBrowser() {
+        if (stopping) return;
+        const exe = findBrowser(cfg);
+        if (!exe) { log('ERROR: Edge or Chrome not found. Install one, or: aerosync-host config browser "C:\\path\\to\\msedge.exe"'); process.exit(1); }
+        const profile = path.join(HOME, 'browser-profile');
+        const args = [
+            `--app=${origin}/?t=${pageToken}`, `--user-data-dir=${profile}`,
+            '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--disable-sync',
+            `--auto-select-desktop-capture-source=${cfg.captureSource || 'Entire screen'}`,
+            '--use-fake-ui-for-media-stream', '--enable-usermedia-screen-capturing', '--allow-http-screen-capture',
+            '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows',
+            '--disable-features=CalculateNativeWinOcclusion,msEdgeWelcomePage', '--autoplay-policy=no-user-gesture-required'
+        ];
+        if (!cfg.show) args.push('--window-position=-32000,-32000', '--window-size=320,200');
+        log(`starting capture browser: ${path.basename(exe)}`);
+        browser = spawn(exe, args, { stdio: 'ignore', windowsHide: !cfg.show });
+        lastBridge = Date.now();
+        browser.on('exit', code => { browser = null; if (!stopping) { log(`capture browser exited (${code}), restarting in 3s`); setTimeout(launchBrowser, 3000); } });
+    }
+
+    // Watchdog: if the page stops talking for 90s, restart the browser.
+    setInterval(() => {
+        if (browser && Date.now() - lastBridge > 90000) { log('host page not responding, restarting browser'); try { browser.kill(); } catch (e) {} }
+    }, 15000);
+
+    server.on('error', e => {
+        if (e.code === 'EADDRINUSE') log(`ERROR: port ${port} in use. Another host running? Try: aerosync-host stop   or   aerosync-host --port 47900`);
+        else log('server error: ' + e.message);
+        process.exit(1);
+    });
+    server.listen(port, '127.0.0.1', () => { log(`local bridge on ${origin}`); launchBrowser(); });
+
+    const shutdown = () => {
+        stopping = true;
+        log('stopping');
+        try { browser && browser.kill(); } catch (e) {}
+        input && input.stop();
+        try { fs.unlinkSync(PIDFILE); } catch (e) {}
+        setTimeout(() => process.exit(0), 300);
+    };
+    process.on('SIGINT', shutdown); process.on('SIGTERM', shutdown);
+}
+
+// ---------- autostart ----------
+function startupFile() {
+    return path.join(process.env.APPDATA || '', 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', 'AeroSyncHost.vbs');
+}
+function autostart(on) {
+    if (process.platform !== 'win32') { console.log('autostart is Windows-only for now. On Linux/macOS add "aerosync-host" to your login items.'); return; }
+    const f = startupFile();
+    if (!on) { try { fs.unlinkSync(f); } catch (e) {} console.log('Autostart removed.'); return; }
+    const cmd = `""${process.execPath}"" ""${__filename}"" start`;
+    fs.writeFileSync(f, `CreateObject("WScript.Shell").Run "${cmd}", 0, False\r\n`);
+    console.log('Autostart on: the host starts hidden every time you sign in to Windows.');
+    console.log('Start it now in the background with:  aerosync-host bg');
+}
+function background() {
+    const opts = { detached: true, stdio: 'ignore', windowsHide: true };
+    if (process.platform === 'win32' && fs.existsSync(startupFile())) spawn('wscript.exe', [startupFile()], opts).unref();
+    else spawn(process.execPath, [__filename, 'start'], opts).unref();
+    console.log('Host started in the background. Log: ' + LOGFILE);
+}
+function stop() {
+    let pid; try { pid = parseInt(fs.readFileSync(PIDFILE, 'utf8'), 10); } catch (e) {}
+    if (!pid) { console.log('No running host found.'); return; }
+    try {
+        if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(pid), '/T', '/F']);
+        else process.kill(pid, 'SIGTERM');
+        console.log('Host stopped.');
+    } catch (e) { console.log('Host was not running.'); }
+    try { fs.unlinkSync(PIDFILE); } catch (e) {}
+}
+function status() {
+    let pid; try { pid = parseInt(fs.readFileSync(PIDFILE, 'utf8'), 10); } catch (e) {}
+    let running = false;
+    if (pid) { try { process.kill(pid, 0); running = true; } catch (e) {} }
+    console.log(running ? `Running (pid ${pid})` : 'Not running');
+    try { const lines = fs.readFileSync(LOGFILE, 'utf8').trim().split('\n'); console.log(lines.slice(-12).join('\n')); } catch (e) {}
+}
+
+// ---------- CLI ----------
+function help() {
+    console.log(`aerosync-host ${VERSION} - headless AeroSync host
+
+  aerosync-host                 start the host in this window (first run registers this PC)
+  aerosync-host setup           register + turn on autostart + start in background (one-shot install)
+  aerosync-host info            show ID and Access Key
+  aerosync-host bg              start in the background
+  aerosync-host stop            stop the background host
+  aerosync-host status          running? + last log lines
+  aerosync-host autostart on|off
+  aerosync-host set-turn "<turn:user:pass@host:443?transport=tcp | JSON iceServers>"
+  aerosync-host set-signaling "<host[:port][/path]>"
+  aerosync-host use-server <code>  use your own Oracle relay (see server/setup-oracle.sh)
+  aerosync-host config <key> <value>   name, fps, port, captureSource, browser, allowControl, forceRelay
+  aerosync-host new-key         rotate the Access Key (saved devices must update)
+
+  Options: --name "<device name>"  --port <n>  --show (show the capture window for debugging)
+  Connect from ${WEB_CLIENT}`);
+}
+
+function parseArgs(argv) {
+    const opts = {}; const pos = [];
+    for (let i = 0; i < argv.length; i++) {
+        const a = argv[i];
+        if (a === '--name') opts.name = argv[++i];
+        else if (a === '--port') opts.port = parseInt(argv[++i], 10);
+        else if (a === '--show') opts.show = true;
+        else if (a === '-h' || a === '--help') pos.unshift('help');
+        else if (a === '-v' || a === '--version') pos.unshift('version');
+        else pos.push(a);
+    }
+    return { opts, pos };
+}
+
+const { opts, pos } = parseArgs(process.argv.slice(2));
+const cmd = pos[0] || 'start';
+switch (cmd) {
+    case 'start': start(opts); break;
+    case 'setup': {
+        const c = ensureConfig(opts);
+        if (opts.name && c.name !== opts.name) { c.name = opts.name.slice(0, 40); delete c.__new; saveConfig(c); }
+        printInfo(c);
+        autostart(true);
+        stop();
+        background();
+        console.log('Done. Save the ID + Access Key above on the device you will connect from.');
+        break;
+    }
+    case 'info': printInfo(ensureConfig(opts)); break;
+    case 'bg': case 'background': ensureConfig(opts); background(); break;
+    case 'stop': stop(); break;
+    case 'status': status(); break;
+    case 'autostart': autostart(pos[1] !== 'off'); break;
+    case 'set-turn': { const c = ensureConfig(opts); const v = pos.slice(1).join(' ');
+        if (v && !parseIceServers(v).length) { console.log('Could not parse that TURN value.'); process.exit(1); }
+        c.turn = v; delete c.__new; saveConfig(c); console.log(v ? `TURN saved (${parseIceServers(v).length} server(s)). Restart: aerosync-host stop && aerosync-host bg` : 'TURN cleared.'); break; }
+    case 'use-server': { const c = ensureConfig(opts); let sig = pos[1], ice = pos.slice(2).join(' ');
+        if (sig && !ice) { try { const j = JSON.parse(Buffer.from(sig, 'base64').toString('utf8')); sig = j.s; ice = JSON.stringify(j.i); } catch (e) {} }
+        if (!parseSignaling(sig) || !parseIceServers(ice).length) { console.log('Usage: aerosync-host use-server <code printed by server/setup-oracle.sh>'); process.exit(1); }
+        c.signaling = sig; c.turn = ice; delete c.__new; saveConfig(c);
+        console.log('Server saved: signaling ' + sig + ', TURN ' + parseIceServers(ice).length + ' entry. Restarting host...');
+        stop(); background(); break; }
+    case 'set-signaling': { const c = ensureConfig(opts); const v = pos[1] || '';
+        if (v && !parseSignaling(v)) { console.log('Could not parse that signaling server.'); process.exit(1); }
+        c.signaling = v; delete c.__new; saveConfig(c); console.log('Signaling saved.'); break; }
+    case 'config': { const c = ensureConfig(opts); const k = pos[1]; let v = pos.slice(2).join(' ');
+        const allowed = ['name', 'fps', 'port', 'captureSource', 'browser', 'allowControl', 'forceRelay', 'show'];
+        if (!allowed.includes(k)) { console.log('Keys: ' + allowed.join(', ')); process.exit(1); }
+        if (['fps', 'port'].includes(k)) v = parseInt(v, 10);
+        if (['allowControl', 'forceRelay', 'show'].includes(k)) v = /^(1|true|on|yes)$/i.test(v);
+        c[k] = v; delete c.__new; saveConfig(c); console.log(`${k} = ${JSON.stringify(v)}`); break; }
+    case 'new-key': { const c = ensureConfig(opts); c.key = newKey(); delete c.__new; saveConfig(c); printInfo(c); console.log('Restart the host to apply.'); break; }
+    case 'version': console.log(VERSION); break;
+    default: help();
+}
