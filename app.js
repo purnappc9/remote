@@ -106,7 +106,8 @@ const systemsRefresh = document.getElementById('systems-refresh');
 
 // ---- roster: list a user's systems (online/offline) from the relay ----
 function userSlugOf(v) { const a = aeroId(v); return a.indexOf('u-') === 0 ? a.slice(2) : ''; }
-function isDeviceId(v) { return /^(as-[a-z0-9]+|u-[a-z0-9-]+-[0-9a-f]{8})$/i.test((v || '').trim()); }
+// Anything already shaped like an id (u-… or as-…) is a direct code: connect straight to it, no picker, no re-slug.
+function isDeviceId(v) { return /^(as|u)-[a-z0-9-]+$/i.test((v || '').trim()); }
 function rosterBase() { const s = getSignalingList()[0]; if (!s || !s.secure) return null; return 'https://' + s.host + (s.port && s.port !== 443 ? ':' + s.port : ''); }
 async function findSystems(slug) {
     const base = rosterBase(); if (!base) throw new Error('no roster');
