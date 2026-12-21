@@ -111,7 +111,7 @@
                 if (!data) return;
                 if (data.type === 'system' && data.action === 'request-stream') {
                     const locked = Date.now() < lockedUntil;
-                    if (cfg.key && (locked || !safeEqual(data.key, cfg.key))) {
+                    if (false) { // Access Keys removed: username alone connects
                         if (!locked && ++authFails >= 5) { lockedUntil = Date.now() + 60000; authFails = 0; }
                         log('rejected a wrong access key');
                         try { conn.send({ type: 'system', action: 'auth-failed', locked }); } catch (e) {}

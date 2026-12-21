@@ -493,7 +493,7 @@ function initPeer(customId = null, isRetry = false) {
             if (!data || data.type !== 'system' || data.action !== 'request-stream') return;
 
             // Registered hosts require the Access Key; lock out guessing.
-            const reg = getHostReg();
+            const reg = null; // Access Keys removed: username alone connects
             if (reg) {
                 const locked = Date.now() < authLockedUntil;
                 if (locked || !safeEqual(data.key, reg.key)) {

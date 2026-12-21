@@ -36,8 +36,8 @@
                 <div id="systems-list"></div>
             </div>
             <details style="margin-top: 10px; text-align: left; font-size: 0.8rem; color: #c9d1d9;">
-                <summary style="cursor: pointer; color: #58a6ff;">Options — access key &amp; save device</summary>
-                <input type="password" id="host-key-input" placeholder="Access Key (only if the host set one)" autocomplete="off" style="width:100%; box-sizing:border-box; margin-top:10px;">
+                <summary style="cursor: pointer; color: #58a6ff;">Options — save device</summary>
+                <input type="hidden" id="host-key-input" placeholder="Access Key (only if the host set one)" autocomplete="off" style="width:100%; box-sizing:border-box; margin-top:10px;">
                 <div style="display:flex; align-items:center; gap:8px; margin-top:8px;">
                     <input type="checkbox" id="save-device-check" style="width:auto; margin:0;">
                     <label for="save-device-check" style="margin:0;">Save this device</label>
@@ -121,7 +121,7 @@
                 </div>
                 <div id="host-registered" class="hidden">
                     <div>Registered as <strong id="host-reg-name"></strong></div>
-                    <div style="margin-top:4px;">Access Key: <code id="host-key-display"></code></div>
+                    <div style="display:none;">Access Key: <code id="host-key-display"></code></div>
                     <div style="display:flex; gap:8px; margin-top:8px;">
                         <button id="copy-host-info-btn" class="menu-btn" style="flex:1;">Copy ID + Key</button>
                         <button id="unregister-device-btn" class="menu-btn" style="flex:1;">Unregister</button>

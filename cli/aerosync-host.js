@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // AeroSync headless host CLI.
 //   npm install -g github:purnappc9/remote     (or the release .tgz, see cli/README.md)
-//   aerosync-host                              first run registers this PC and prints the ID + Access Key
+//   aerosync-host                              first run registers this PC and prints its username/ID (no Access Key)
 'use strict';
 const fs = require('fs');
 const os = require('os');
@@ -138,7 +138,7 @@ function ensureConfig(opts) {
     let c = loadConfig();
     if (!c) {
         const uname = (opts.user || '').trim();
-        c = { uid: crypto.randomUUID(), id: aeroId(uname) || newId(), username: uname, usernames: uname ? [uname] : [], key: newKey(),
+        c = { uid: crypto.randomUUID(), id: aeroId(uname) || newId(), username: uname, usernames: uname ? [uname] : [], key: '',
               name: (opts.name || uname || os.hostname()).slice(0, 40),
               turn: '', signaling: '', forceRelay: false,
               allowControl: true, fps: 15, port: 47811, captureSource: 'Entire screen', browser: '' };
@@ -146,6 +146,7 @@ function ensureConfig(opts) {
         c.__new = true;
     } else {
         let changed = false;
+        if (c.key) { c.key = ''; changed = true; }  // Access Keys removed: username alone connects
         if (!c.uid) { c.uid = crypto.randomUUID(); changed = true; }                 // stable support UID (older installs)
         if (!Array.isArray(c.usernames)) { c.usernames = c.username ? [c.username] : []; changed = true; } // multi-username list
         if (changed) saveConfig(c);
@@ -219,7 +220,6 @@ function printInfo(c) {
     const unames = (Array.isArray(c.usernames) && c.usernames.length) ? c.usernames : (c.username ? [c.username] : []);
     if (unames.length) console.log('  Username(s) : ' + unames.join(', ') + '   <- others type any of these, then pick this system');
     console.log('  Device ID   : ' + deviceId(c) + (c.username ? '   (this machine)' : ''));
-    console.log('  Access Key  : ' + (c.key || '(none - username alone connects)'));
     console.log('  Connect from: ' + WEB_CLIENT + '  (Client -> type ' + (c.username ? 'the username, then choose a system' : 'the ID') + ')');
     console.log('  TURN        : ' + (c.turn ? 'configured' : 'default relay (works across networks)'));
     console.log('');
@@ -288,7 +288,7 @@ function start(opts) {
         if (u.pathname === '/config.json' && okToken) {
             const sigs = [parseSignaling(cfg.signaling), DEFAULT_SIGNALING].filter(Boolean);
             res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-            return res.end(JSON.stringify({ id: deviceId(cfg), key: cfg.key, fps: cfg.fps, allowControl: cfg.allowControl !== false,
+            return res.end(JSON.stringify({ id: deviceId(cfg), key: '', fps: cfg.fps, allowControl: cfg.allowControl !== false,
                 forceRelay: !!cfg.forceRelay, signaling: sigs, iceServers: parseIceServers(cfg.turn).concat(DEFAULT_ICE) }));
         }
         res.writeHead(404); res.end();
@@ -413,7 +413,7 @@ function help() {
 
   aerosync-host                 start the host in this window (first run registers this PC)
   aerosync-host setup <name>    one-shot install: set the username + autostart + run in background
-  aerosync-host info            show ID and Access Key
+  aerosync-host info            show username, UID and ID
   aerosync-host bg              start in the background
   aerosync-host stop            stop the background host
   aerosync-host status          running? + last log lines
@@ -423,8 +423,6 @@ function help() {
   aerosync-host set-signaling "<host[:port][/path]>"
   aerosync-host use-server <code>  use your own Oracle relay (see server/setup-oracle.sh)
   aerosync-host config <key> <value>   name, fps, port, captureSource, browser, allowControl, forceRelay, autoUpdate
-  aerosync-host new-key         rotate the Access Key (saved devices must update)
-  aerosync-host no-key          remove the Access Key (connect with the ID alone)
   aerosync-host set-user <name> set the primary username/email (changes the device ID)
   aerosync-host add-user <name> also appear under another username (live, no restart)
   aerosync-host remove-user <name>  stop appearing under a username
@@ -459,12 +457,11 @@ switch (cmd) {
         const setupUser = (opts.user || pos.slice(1).join(' ')).trim(); // one-step: aerosync-host setup <username>
         if (setupUser) { const nid = aeroId(setupUser); if (nid) { c.username = setupUser; c.id = nid; c.usernames = [setupUser]; delete c.__new; saveConfig(c); } }
         if (opts.name && c.name !== opts.name) { c.name = opts.name.slice(0, 40); delete c.__new; saveConfig(c); }
-        if (opts.noKey) { c.key = ''; delete c.__new; saveConfig(c); }
         printInfo(c);
         autostart(true);
         stop();
         background();
-        console.log('Done. Save the ID + Access Key above on the device you will connect from.');
+        console.log('Done. On any device, open the web client and type the username above to connect.');
         break;
     }
     case 'info': printInfo(ensureConfig(opts)); break;
@@ -491,7 +488,8 @@ switch (cmd) {
         if (['fps', 'port'].includes(k)) v = parseInt(v, 10);
         if (['allowControl', 'forceRelay', 'show'].includes(k)) v = /^(1|true|on|yes)$/i.test(v);
         c[k] = v; delete c.__new; saveConfig(c); console.log(`${k} = ${JSON.stringify(v)}`); break; }
-    case 'no-key': { const c = ensureConfig(opts); c.key = ''; delete c.__new; saveConfig(c); console.log('Access Key cleared - anyone with the ID can connect. Restart: aerosync-host stop && aerosync-host bg'); break; }
+    case 'no-key':
+    case 'new-key': console.log('Access Keys are no longer used - the username alone connects.'); break;
     case 'set-user': { const c = ensureConfig(opts); const nu = pos.slice(1).join(' ').trim(); const nid = aeroId(nu);
         if (!nid) { console.log('Usage: aerosync-host set-user <username-or-email>'); process.exit(1); }
         const extras = (Array.isArray(c.usernames) ? c.usernames : []).filter(u => aeroId(u) !== nid);
@@ -519,7 +517,6 @@ switch (cmd) {
     case 'users': { const c = ensureConfig(opts); const list = (Array.isArray(c.usernames) && c.usernames.length) ? c.usernames : (c.username ? [c.username] : []);
         console.log(list.length ? ('Usernames for this system:\n  ' + list.map((u, i) => u + (i === 0 ? '   (primary)' : '')).join('\n  ')) : 'No usernames set. Add one: aerosync-host set-user <name>');
         break; }
-    case 'new-key': { const c = ensureConfig(opts); c.key = newKey(); delete c.__new; saveConfig(c); printInfo(c); console.log('Restart the host to apply.'); break; }
     case 'version': console.log(VERSION); break;
     default: help();
 }
