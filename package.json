@@ -9,6 +9,9 @@
     "cli/",
     "peerjs.min.js"
   ],
+  "keywords": ["remote-desktop", "screen-sharing", "remote-control", "webrtc", "peerjs", "turn", "aerosync", "headless"],
+  "homepage": "https://purnappc9.github.io/remote/",
+  "bugs": { "url": "https://github.com/purnappc9/remote/issues" },
   "engines": {
     "node": ">=18"
   },
@@ -16,8 +19,9 @@
     "ws": "^8.18.0"
   },
   "license": "MIT",
+  "publishConfig": { "access": "public" },
   "repository": {
     "type": "git",
-    "url": "https://github.com/purnappc9/remote.git"
+    "url": "git+https://github.com/purnappc9/remote.git"
   }
 }
