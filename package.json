@@ -1,6 +1,6 @@
 {
   "name": "aerosync-host",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Headless AeroSync host: share this PC's screen and accept remote control from the AeroSync web client, no UI needed.",
   "bin": {
     "aerosync-host": "cli/aerosync-host.js"
@@ -9,9 +9,20 @@
     "cli/",
     "peerjs.min.js"
   ],
-  "keywords": ["remote-desktop", "screen-sharing", "remote-control", "webrtc", "peerjs", "turn", "aerosync", "headless"],
+  "keywords": [
+    "remote-desktop",
+    "screen-sharing",
+    "remote-control",
+    "webrtc",
+    "peerjs",
+    "turn",
+    "aerosync",
+    "headless"
+  ],
   "homepage": "https://purnappc9.github.io/remote/",
-  "bugs": { "url": "https://github.com/purnappc9/remote/issues" },
+  "bugs": {
+    "url": "https://github.com/purnappc9/remote/issues"
+  },
   "engines": {
     "node": ">=18"
   },
@@ -19,7 +30,9 @@
     "ws": "^8.18.0"
   },
   "license": "MIT",
-  "publishConfig": { "access": "public" },
+  "publishConfig": {
+    "access": "public"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/purnappc9/remote.git"
