@@ -8,7 +8,7 @@ https://purnappc9.github.io/remote/. You register it once and it starts by itsel
 You need Node.js 18 or newer (https://nodejs.org) and Microsoft Edge or Google Chrome, which Windows already has.
 
 ```cmd
-npm install -g github:purnappc9/remote
+npm install -g aerosync-host
 aerosync-host setup --name "Office PC"
 ```
 
