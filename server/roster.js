@@ -40,9 +40,12 @@ http.createServer(async (req, res) => {
 
     if (req.method === 'POST' && u.pathname === '/reg') {
         const b = await readBody(req);
-        if (b && b.user && b.id) {
+        // A device can belong to several usernames: accept users[] (preferred) or a single user.
+        const users = Array.isArray(b.users) ? b.users.map(S).filter(Boolean)
+            : (b.user ? [S(b.user)] : []);
+        if (b && b.id && users.length) {
             db[b.id] = {
-                user: S(b.user).slice(0, 64),
+                users: users.slice(0, 16).map(u => u.slice(0, 64)),
                 id: S(b.id).slice(0, 96),
                 uid: S(b.uid).slice(0, 64),
                 name: (S(b.name) || S(b.id)).slice(0, 40),
@@ -68,7 +71,7 @@ http.createServer(async (req, res) => {
         // opportunistic purge of long-dead entries
         for (const k in db) { if (now - db[k].ts > PURGE_MS) { delete db[k]; dirty = true; } }
         const devices = Object.values(db)
-            .filter(d => d.user === user)
+            .filter(d => Array.isArray(d.users) ? d.users.includes(user) : d.user === user)
             .map(d => ({ id: d.id, uid: d.uid, name: d.name, online: (now - d.ts) < ONLINE_MS, lastSeen: d.ts }))
             .sort((a, b) => (b.online - a.online) || (b.lastSeen - a.lastSeen));
         res.writeHead(200, Object.assign({ 'Content-Type': 'application/json' }, CORS));

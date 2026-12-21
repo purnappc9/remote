@@ -45,6 +45,13 @@ function aeroId(raw) {
 // A username maps to a group slug; each machine gets its own peer id within that group,
 // so one user can have many systems and clients can list/pick among them.
 function userSlug(cfg) { const a = aeroId(cfg.username || ''); return a.indexOf('u-') === 0 ? a.slice(2) : ''; }
+// Every username this device should appear under (primary + extras), as roster slugs.
+function allUserSlugs(cfg) {
+    const names = (Array.isArray(cfg.usernames) && cfg.usernames.length) ? cfg.usernames : (cfg.username ? [cfg.username] : []);
+    const slugs = [];
+    for (const n of names) { const a = aeroId(n); const s = a.indexOf('u-') === 0 ? a.slice(2) : ''; if (s && slugs.indexOf(s) < 0) slugs.push(s); }
+    return slugs;
+}
 function devTag(cfg) { return (cfg.uid || '').replace(/-/g, '').slice(0, 8); }
 function deviceId(cfg) {
     const slug = userSlug(cfg), tag = devTag(cfg);
@@ -54,10 +61,10 @@ function deviceId(cfg) {
 // ---- roster presence: let a client list this user's systems and see which are online ----
 function rosterHost(cfg) { const s = parseSignaling(cfg.signaling) || DEFAULT_SIGNALING; return s.host; }
 function rosterPost(cfg, path_, extra, cb) {
-    const slug = userSlug(cfg);
-    if (!slug) { if (cb) cb(); return; }
+    const slugs = allUserSlugs(cfg);
+    if (!slugs.length) { if (cb) cb(); return; }
     try {
-        const data = JSON.stringify(Object.assign({ user: slug, id: deviceId(cfg), uid: cfg.uid, name: cfg.name }, extra || {}));
+        const data = JSON.stringify(Object.assign({ user: slugs[0], users: slugs, id: deviceId(cfg), uid: cfg.uid, name: cfg.name }, extra || {}));
         const req = https.request({ host: rosterHost(cfg), port: 443, path: '/roster' + path_, method: 'POST',
             headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) }, timeout: 8000 },
             r => { r.resume(); r.on('end', () => cb && cb()); });
@@ -68,9 +75,10 @@ function rosterPost(cfg, path_, extra, cb) {
 }
 let rosterTimer = null;
 function startRoster(cfg) {
-    if (!userSlug(cfg)) return;
+    if (!allUserSlugs(cfg).length) return;
     rosterPost(cfg, '/reg');
-    rosterTimer = setInterval(() => rosterPost(cfg, '/reg'), 20000);
+    // Re-read config each beat so `add-user`/`remove-user` take effect live (within ~20s, no restart).
+    rosterTimer = setInterval(() => rosterPost(loadConfig() || cfg, '/reg'), 20000);
     if (rosterTimer.unref) rosterTimer.unref();
 }
 
@@ -130,16 +138,17 @@ function ensureConfig(opts) {
     let c = loadConfig();
     if (!c) {
         const uname = (opts.user || '').trim();
-        c = { uid: crypto.randomUUID(), id: aeroId(uname) || newId(), username: uname, key: newKey(),
+        c = { uid: crypto.randomUUID(), id: aeroId(uname) || newId(), username: uname, usernames: uname ? [uname] : [], key: newKey(),
               name: (opts.name || uname || os.hostname()).slice(0, 40),
               turn: '', signaling: '', forceRelay: false,
               allowControl: true, fps: 15, port: 47811, captureSource: 'Entire screen', browser: '' };
         saveConfig(c);
         c.__new = true;
-    } else if (!c.uid) {
-        // Backfill a stable support UID for installs made before this field existed.
-        c.uid = crypto.randomUUID();
-        saveConfig(c);
+    } else {
+        let changed = false;
+        if (!c.uid) { c.uid = crypto.randomUUID(); changed = true; }                 // stable support UID (older installs)
+        if (!Array.isArray(c.usernames)) { c.usernames = c.username ? [c.username] : []; changed = true; } // multi-username list
+        if (changed) saveConfig(c);
     }
     return c;
 }
@@ -207,7 +216,8 @@ function printInfo(c) {
     console.log('');
     console.log('  AeroSync host  ' + c.name);
     console.log('  Device UID  : ' + c.uid + '   (stable id for support)');
-    if (c.username) console.log('  Username    : ' + c.username + '   <- others connect by typing this, then pick this system');
+    const unames = (Array.isArray(c.usernames) && c.usernames.length) ? c.usernames : (c.username ? [c.username] : []);
+    if (unames.length) console.log('  Username(s) : ' + unames.join(', ') + '   <- others type any of these, then pick this system');
     console.log('  Device ID   : ' + deviceId(c) + (c.username ? '   (this machine)' : ''));
     console.log('  Access Key  : ' + (c.key || '(none - username alone connects)'));
     console.log('  Connect from: ' + WEB_CLIENT + '  (Client -> type ' + (c.username ? 'the username, then choose a system' : 'the ID') + ')');
@@ -386,7 +396,7 @@ function stop() {
     };
     // Tell the roster we're going offline right away (best-effort), then kill.
     const cfg = loadConfig();
-    if (cfg && userSlug(cfg)) { rosterPost(cfg, '/bye', null, done); setTimeout(done, 3000); }
+    if (cfg && allUserSlugs(cfg).length) { rosterPost(cfg, '/bye', null, done); setTimeout(done, 3000); }
     else done();
 }
 function status() {
@@ -402,7 +412,7 @@ function help() {
     console.log(`aerosync-host ${VERSION} - headless AeroSync host
 
   aerosync-host                 start the host in this window (first run registers this PC)
-  aerosync-host setup           register + turn on autostart + start in background (one-shot install)
+  aerosync-host setup <name>    one-shot install: set the username + autostart + run in background
   aerosync-host info            show ID and Access Key
   aerosync-host bg              start in the background
   aerosync-host stop            stop the background host
@@ -415,7 +425,10 @@ function help() {
   aerosync-host config <key> <value>   name, fps, port, captureSource, browser, allowControl, forceRelay, autoUpdate
   aerosync-host new-key         rotate the Access Key (saved devices must update)
   aerosync-host no-key          remove the Access Key (connect with the ID alone)
-  aerosync-host set-user <name> connect by a username/email instead of the random ID
+  aerosync-host set-user <name> set the primary username/email (changes the device ID)
+  aerosync-host add-user <name> also appear under another username (live, no restart)
+  aerosync-host remove-user <name>  stop appearing under a username
+  aerosync-host users           list this system's usernames
 
   Options: --name "<device name>"  --port <n>  --show (show the capture window for debugging)
   Connect from ${WEB_CLIENT}`);
@@ -443,7 +456,8 @@ switch (cmd) {
     case 'start': start(opts); break;
     case 'setup': {
         const c = ensureConfig(opts);
-        if (opts.user) { const nu = opts.user.trim(); const nid = aeroId(nu); if (nid) { c.username = nu; c.id = nid; delete c.__new; saveConfig(c); } }
+        const setupUser = (opts.user || pos.slice(1).join(' ')).trim(); // one-step: aerosync-host setup <username>
+        if (setupUser) { const nid = aeroId(setupUser); if (nid) { c.username = setupUser; c.id = nid; c.usernames = [setupUser]; delete c.__new; saveConfig(c); } }
         if (opts.name && c.name !== opts.name) { c.name = opts.name.slice(0, 40); delete c.__new; saveConfig(c); }
         if (opts.noKey) { c.key = ''; delete c.__new; saveConfig(c); }
         printInfo(c);
@@ -480,8 +494,31 @@ switch (cmd) {
     case 'no-key': { const c = ensureConfig(opts); c.key = ''; delete c.__new; saveConfig(c); console.log('Access Key cleared - anyone with the ID can connect. Restart: aerosync-host stop && aerosync-host bg'); break; }
     case 'set-user': { const c = ensureConfig(opts); const nu = pos.slice(1).join(' ').trim(); const nid = aeroId(nu);
         if (!nid) { console.log('Usage: aerosync-host set-user <username-or-email>'); process.exit(1); }
-        c.username = nu; c.id = nid; delete c.__new; saveConfig(c); printInfo(c);
-        console.log('Others now connect by typing: ' + nu + '   Restart: aerosync-host stop && aerosync-host bg'); break; }
+        const extras = (Array.isArray(c.usernames) ? c.usernames : []).filter(u => aeroId(u) !== nid);
+        c.username = nu; c.id = nid; c.usernames = [nu].concat(extras); delete c.__new; saveConfig(c); printInfo(c);
+        console.log('Primary username is now: ' + nu + '   Restart: aerosync-host stop && aerosync-host bg'); break; }
+    case 'add-user': { const c = ensureConfig(opts); const nu = pos.slice(1).join(' ').trim(); const nid = aeroId(nu);
+        if (!nid) { console.log('Usage: aerosync-host add-user <username-or-email>'); process.exit(1); }
+        if (!Array.isArray(c.usernames)) c.usernames = c.username ? [c.username] : [];
+        if (c.usernames.some(u => aeroId(u) === nid)) { console.log('Already added: ' + nu); break; }
+        c.usernames.push(nu); delete c.__new; saveConfig(c);
+        console.log('Added "' + nu + '". This system now also shows up when someone types that name.');
+        console.log(livePid() ? '  (applies within ~20s - no restart needed)' : '  (start the host to go online: aerosync-host bg)');
+        break; }
+    case 'remove-user': { const c = ensureConfig(opts); const nu = pos.slice(1).join(' ').trim(); const nid = aeroId(nu);
+        if (!nid) { console.log('Usage: aerosync-host remove-user <username>'); process.exit(1); }
+        if (!Array.isArray(c.usernames)) c.usernames = c.username ? [c.username] : [];
+        const before = c.usernames.length;
+        c.usernames = c.usernames.filter(u => aeroId(u) !== nid);
+        if (c.usernames.length === before) { console.log('Not found: ' + nu); break; }
+        const wasPrimary = aeroId(c.username) === nid;
+        if (wasPrimary) { c.username = c.usernames[0] || ''; if (c.username) c.id = aeroId(c.username); }
+        saveConfig(c);
+        console.log('Removed "' + nu + '".' + (wasPrimary ? '  Primary changed -> restart: aerosync-host stop && aerosync-host bg' : '  (applies within ~20s)'));
+        break; }
+    case 'users': { const c = ensureConfig(opts); const list = (Array.isArray(c.usernames) && c.usernames.length) ? c.usernames : (c.username ? [c.username] : []);
+        console.log(list.length ? ('Usernames for this system:\n  ' + list.map((u, i) => u + (i === 0 ? '   (primary)' : '')).join('\n  ')) : 'No usernames set. Add one: aerosync-host set-user <name>');
+        break; }
     case 'new-key': { const c = ensureConfig(opts); c.key = newKey(); delete c.__new; saveConfig(c); printInfo(c); console.log('Restart the host to apply.'); break; }
     case 'version': console.log(VERSION); break;
     default: help();
