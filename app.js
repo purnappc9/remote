@@ -100,6 +100,88 @@ const deviceNameInput = document.getElementById('device-name-input');
 const autoConnectCheck = document.getElementById('autoconnect-check');
 const savedDevicesWrap = document.getElementById('saved-devices-wrap');
 const savedDevicesEl = document.getElementById('saved-devices');
+const systemsWrap = document.getElementById('systems-wrap');
+const systemsList = document.getElementById('systems-list');
+const systemsRefresh = document.getElementById('systems-refresh');
+
+// ---- roster: list a user's systems (online/offline) from the relay ----
+function userSlugOf(v) { const a = aeroId(v); return a.indexOf('u-') === 0 ? a.slice(2) : ''; }
+function isDeviceId(v) { return /^(as-[a-z0-9]+|u-[a-z0-9-]+-[0-9a-f]{8})$/i.test((v || '').trim()); }
+function rosterBase() { const s = getSignalingList()[0]; if (!s || !s.secure) return null; return 'https://' + s.host + (s.port && s.port !== 443 ? ':' + s.port : ''); }
+async function findSystems(slug) {
+    const base = rosterBase(); if (!base) throw new Error('no roster');
+    const r = await fetch(base + '/roster/devices?user=' + encodeURIComponent(slug), { cache: 'no-store' });
+    if (!r.ok) throw new Error('http ' + r.status);
+    const j = await r.json();
+    return Array.isArray(j.devices) ? j.devices : [];
+}
+function escHtml(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+function agoText(ms) {
+    if (!ms) return '';
+    const s = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+    if (s < 90) return 'just now';
+    if (s < 3600) return Math.floor(s / 60) + 'm ago';
+    if (s < 86400) return Math.floor(s / 3600) + 'h ago';
+    return Math.floor(s / 86400) + 'd ago';
+}
+function hideSystems() { if (systemsWrap) systemsWrap.classList.add('hidden'); if (systemsList) systemsList.innerHTML = ''; }
+function renderSystems(devices, key) {
+    if (!systemsList) return;
+    systemsList.innerHTML = '';
+    devices.forEach(d => {
+        const row = document.createElement('div');
+        row.style.cssText = 'display:flex;align-items:center;gap:10px;padding:9px 10px;border:1px solid #30363d;border-radius:8px;margin-bottom:6px;cursor:pointer;background:rgba(255,255,255,0.03);';
+        const dot = document.createElement('span');
+        dot.style.cssText = 'width:10px;height:10px;border-radius:50%;flex:0 0 auto;background:' + (d.online ? '#3fb950' : '#6e7681') + ';';
+        const info = document.createElement('div');
+        info.style.cssText = 'flex:1;min-width:0;';
+        info.innerHTML = '<div style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + escHtml(d.name) + '</div>'
+            + '<div style="font-size:0.72rem;color:' + (d.online ? '#3fb950' : '#8b949e') + ';">' + (d.online ? 'online' : ('offline' + (d.lastSeen ? ' · ' + agoText(d.lastSeen) : ''))) + '</div>';
+        const go = document.createElement('span');
+        go.textContent = d.online ? 'Connect ›' : 'Wake ›';
+        go.style.cssText = 'font-size:0.8rem;color:#58a6ff;flex:0 0 auto;';
+        row.appendChild(dot); row.appendChild(info); row.appendChild(go);
+        row.addEventListener('click', () => {
+            if (saveDeviceCheck.checked) saveDevice(d.id, key, d.name);
+            lsSet(LS_LAST, d.id);
+            hostIdInput.value = d.name;
+            connectToHost(d.id, key, !d.online); // offline => keep auto-retrying until it comes online
+        });
+        systemsList.appendChild(row);
+    });
+    systemsWrap.classList.remove('hidden');
+}
+let lastResolve = { typed: '', key: '' };
+async function resolveSystems(typed, key) {
+    const slug = userSlugOf(typed);
+    if (!slug) { clientStatusText.textContent = 'Please enter a username or email'; clientStatusMsg.style.color = '#f85149'; return; }
+    lastResolve = { typed, key };
+    clientStatusText.textContent = 'Looking up systems for "' + typed + '"...'; clientStatusMsg.style.color = '#58a6ff';
+    let devices = null;
+    try { devices = await findSystems(slug); } catch (e) { devices = null; }
+    if (devices === null) { // roster unreachable -> fall back to a direct connect by username
+        hideSystems();
+        diag('roster unreachable, connecting directly to ' + aeroId(typed));
+        connectToHost(aeroId(typed), key, false);
+        return;
+    }
+    if (!devices.length) {
+        hideSystems();
+        clientStatusText.textContent = 'No systems found for "' + typed + '". Is the host running?';
+        clientStatusMsg.style.color = '#e3b341';
+        return;
+    }
+    renderSystems(devices, key);
+    const online = devices.filter(d => d.online);
+    if (devices.length === 1 && online.length === 1) {
+        clientStatusText.textContent = 'Connecting to ' + online[0].name + '...';
+        if (saveDeviceCheck.checked) saveDevice(online[0].id, key, online[0].name);
+        connectToHost(online[0].id, key, false);
+        return;
+    }
+    clientStatusText.textContent = online.length ? 'Select a system to connect' : 'No systems online right now';
+    clientStatusMsg.style.color = '#58a6ff';
+}
 const hostUnregisteredBox = document.getElementById('host-unregistered');
 const hostRegisteredBox = document.getElementById('host-registered');
 const hostKeyDisplay = document.getElementById('host-key-display');
@@ -565,15 +647,24 @@ function connectToHost(hostId, key, isAuto = false) {
 
 connectBtn.addEventListener('click', () => {
     const typed = hostIdInput.value.trim();
-    const hostId = aeroId(typed);
     const key = hostKeyInput.value.trim();
-    if (!hostId) {
-        clientStatusText.textContent = 'Please enter a username, email, or ID';
+    if (!typed) {
+        clientStatusText.textContent = 'Please enter a username or email';
         clientStatusMsg.style.color = '#f85149';
         return;
     }
-    if (saveDeviceCheck.checked) saveDevice(hostId, key, deviceNameInput.value.trim() || typed);
-    connectToHost(hostId, key, false);
+    // A full device id connects straight through; a username opens the systems picker.
+    if (isDeviceId(typed)) {
+        const hostId = aeroId(typed);
+        if (saveDeviceCheck.checked) saveDevice(hostId, key, deviceNameInput.value.trim() || typed);
+        connectToHost(hostId, key, false);
+        return;
+    }
+    resolveSystems(typed, key);
+});
+
+if (systemsRefresh) systemsRefresh.addEventListener('click', () => {
+    if (lastResolve.typed) resolveSystems(lastResolve.typed, lastResolve.key);
 });
 
 // Saved devices list
@@ -1214,7 +1305,7 @@ autoConnectCheck.checked = lsGet(LS_AUTO, false) === true;
             if (hostKeyInput && q.get('k')) hostKeyInput.value = q.get('k');
             if (q.get('go') === '1') {
                 const go = (n) => {
-                    if (peer && peer.open) connectToHost(aeroId(u), q.get('k') || '', true);
+                    if (peer && peer.open) resolveSystems(u, q.get('k') || '');
                     else if (n < 60) setTimeout(() => go(n + 1), 250);
                 };
                 go(0);

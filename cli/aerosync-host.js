@@ -7,6 +7,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const http = require('http');
+const https = require('https');
 const crypto = require('crypto');
 const { spawn, spawnSync } = require('child_process');
 const { WebSocketServer } = require('ws');
@@ -18,8 +19,13 @@ const LOGFILE = path.join(HOME, 'host.log');
 const PIDFILE = path.join(HOME, 'host.pid');
 const ROOT = path.join(__dirname, '..');
 const WEB_CLIENT = 'https://purnappc9.github.io/remote/';
-const DEFAULT_ICE = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302', 'stun:global.stun.twilio.com:3478'] }];
-const DEFAULT_SIGNALING = { host: '0.peerjs.com', port: 443, path: '/', secure: true };
+// AeroSync's own Oracle relay is the default (works across networks out of the box); public PeerJS is a fallback.
+const RELAY_HOST = 'peer.129-225-96-66.sslip.io';
+const DEFAULT_ICE = [
+    { urls: ['turns:turn.129-225-96-66.sslip.io:443?transport=tcp', 'turn:129.225.96.66:3478?transport=tcp', 'turn:129.225.96.66:3478'], username: 'aerosync', credential: 'ofvS1XgCx1dSon4GsXAN' },
+    { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302', 'stun:global.stun.twilio.com:3478'] },
+];
+const DEFAULT_SIGNALING = { host: RELAY_HOST, port: 443, path: '/', secure: true };
 
 // ---------- helpers ----------
 function token(n, alphabet) {
@@ -34,6 +40,38 @@ function aeroId(raw) {
     if (/^(as|u)-[a-z0-9-]+$/.test(raw)) return raw;
     const slug = raw.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
     return slug ? 'u-' + slug : '';
+}
+
+// A username maps to a group slug; each machine gets its own peer id within that group,
+// so one user can have many systems and clients can list/pick among them.
+function userSlug(cfg) { const a = aeroId(cfg.username || ''); return a.indexOf('u-') === 0 ? a.slice(2) : ''; }
+function devTag(cfg) { return (cfg.uid || '').replace(/-/g, '').slice(0, 8); }
+function deviceId(cfg) {
+    const slug = userSlug(cfg), tag = devTag(cfg);
+    return (slug && tag) ? `u-${slug}-${tag}` : cfg.id;
+}
+
+// ---- roster presence: let a client list this user's systems and see which are online ----
+function rosterHost(cfg) { const s = parseSignaling(cfg.signaling) || DEFAULT_SIGNALING; return s.host; }
+function rosterPost(cfg, path_, extra, cb) {
+    const slug = userSlug(cfg);
+    if (!slug) { if (cb) cb(); return; }
+    try {
+        const data = JSON.stringify(Object.assign({ user: slug, id: deviceId(cfg), uid: cfg.uid, name: cfg.name }, extra || {}));
+        const req = https.request({ host: rosterHost(cfg), port: 443, path: '/roster' + path_, method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) }, timeout: 8000 },
+            r => { r.resume(); r.on('end', () => cb && cb()); });
+        req.on('error', () => cb && cb());
+        req.on('timeout', () => { req.destroy(); });
+        req.write(data); req.end();
+    } catch (e) { if (cb) cb(); }
+}
+let rosterTimer = null;
+function startRoster(cfg) {
+    if (!userSlug(cfg)) return;
+    rosterPost(cfg, '/reg');
+    rosterTimer = setInterval(() => rosterPost(cfg, '/reg'), 20000);
+    if (rosterTimer.unref) rosterTimer.unref();
 }
 
 function loadConfig() {
@@ -125,11 +163,11 @@ function printInfo(c) {
     console.log('');
     console.log('  AeroSync host  ' + c.name);
     console.log('  Device UID  : ' + c.uid + '   (stable id for support)');
-    if (c.username) console.log('  Username    : ' + c.username + '   <- others connect by typing this');
-    console.log('  ID          : ' + c.id);
-    console.log('  Access Key  : ' + (c.key || '(none - ID alone connects)'));
-    console.log('  Connect from: ' + WEB_CLIENT + '  (Client -> enter ' + (c.username ? 'the username' : 'the ID') + ' + Key)');
-    console.log('  TURN        : ' + (c.turn ? 'configured' : 'not set (needed behind strict firewall/VPN: aerosync-host set-turn "...")'));
+    if (c.username) console.log('  Username    : ' + c.username + '   <- others connect by typing this, then pick this system');
+    console.log('  Device ID   : ' + deviceId(c) + (c.username ? '   (this machine)' : ''));
+    console.log('  Access Key  : ' + (c.key || '(none - username alone connects)'));
+    console.log('  Connect from: ' + WEB_CLIENT + '  (Client -> type ' + (c.username ? 'the username, then choose a system' : 'the ID') + ')');
+    console.log('  TURN        : ' + (c.turn ? 'configured' : 'default relay (works across networks)'));
     console.log('');
 }
 
@@ -169,7 +207,8 @@ function start(opts) {
     if (opts.show !== undefined) cfg.show = opts.show;
     printInfo(cfg);
     fs.writeFileSync(PIDFILE, String(process.pid));
-    log(`device uid ${cfg.uid} | id ${cfg.id}${cfg.username ? ' | user ' + cfg.username : ''}`);
+    log(`device uid ${cfg.uid} | id ${deviceId(cfg)}${cfg.username ? ' | user ' + cfg.username : ''}`);
+    startRoster(cfg);
 
     const pageToken = crypto.randomBytes(16).toString('hex');
     const port = opts.port || cfg.port || 47811;
@@ -194,7 +233,7 @@ function start(opts) {
         if (u.pathname === '/config.json' && okToken) {
             const sigs = [parseSignaling(cfg.signaling), DEFAULT_SIGNALING].filter(Boolean);
             res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-            return res.end(JSON.stringify({ id: cfg.id, key: cfg.key, fps: cfg.fps, allowControl: cfg.allowControl !== false,
+            return res.end(JSON.stringify({ id: deviceId(cfg), key: cfg.key, fps: cfg.fps, allowControl: cfg.allowControl !== false,
                 forceRelay: !!cfg.forceRelay, signaling: sigs, iceServers: parseIceServers(cfg.turn).concat(DEFAULT_ICE) }));
         }
         res.writeHead(404); res.end();
@@ -291,12 +330,19 @@ function background() {
 function stop() {
     let pid; try { pid = parseInt(fs.readFileSync(PIDFILE, 'utf8'), 10); } catch (e) {}
     if (!pid) { console.log('No running host found.'); return; }
-    try {
-        if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(pid), '/T', '/F']);
-        else process.kill(pid, 'SIGTERM');
-        console.log('Host stopped.');
-    } catch (e) { console.log('Host was not running.'); }
-    try { fs.unlinkSync(PIDFILE); } catch (e) {}
+    const done = () => {
+        try {
+            if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(pid), '/T', '/F']);
+            else process.kill(pid, 'SIGTERM');
+            console.log('Host stopped.');
+        } catch (e) { console.log('Host was not running.'); }
+        try { fs.unlinkSync(PIDFILE); } catch (e) {}
+        process.exit(0);
+    };
+    // Tell the roster we're going offline right away (best-effort), then kill.
+    const cfg = loadConfig();
+    if (cfg && userSlug(cfg)) { rosterPost(cfg, '/bye', null, done); setTimeout(done, 3000); }
+    else done();
 }
 function status() {
     let pid; try { pid = parseInt(fs.readFileSync(PIDFILE, 'utf8'), 10); } catch (e) {}
