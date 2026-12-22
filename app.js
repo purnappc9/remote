@@ -771,6 +771,60 @@ copyHostInfoBtn.addEventListener('click', async () => {
 
 disconnectBtn.addEventListener('click', () => { cancelAutoRetry(); resetUI(); });
 
+// ---- Fullscreen + Keyboard Lock: lets Alt+Tab, Alt+F4, the Windows key, etc. reach the remote
+// system instead of being caught by the local browser/OS. Keyboard Lock only works in Chromium
+// browsers (Edge/Chrome) and only while the page is fullscreen; elsewhere it's skipped silently -
+// fullscreen alone still helps (removes the local browser chrome / tab-switch temptation).
+// True OS-level combos (Ctrl+Alt+Del, Win+L) can never be captured by any browser; see the
+// dedicated Lock / Ctrl+Alt+Del buttons for those.
+const fullscreenBtn = document.getElementById('fullscreen-btn');
+const videoWrapperEl = document.getElementById('video-wrapper');
+let keyboardLocked = false;
+
+async function enterFullscreenControl() {
+    try {
+        if (videoWrapperEl.requestFullscreen) await videoWrapperEl.requestFullscreen();
+        else if (videoWrapperEl.webkitRequestFullscreen) videoWrapperEl.webkitRequestFullscreen();
+    } catch (e) { diag('fullscreen request failed: ' + (e && e.message)); }
+    if (navigator.keyboard && navigator.keyboard.lock) {
+        try { await navigator.keyboard.lock(); keyboardLocked = true; }
+        catch (e) { diag('keyboard lock unavailable: ' + (e && e.message)); }
+    }
+    updateFullscreenBtn();
+}
+
+function exitFullscreenControl() {
+    if (keyboardLocked && navigator.keyboard && navigator.keyboard.unlock) {
+        try { navigator.keyboard.unlock(); } catch (e) {}
+        keyboardLocked = false;
+    }
+    if (document.fullscreenElement) {
+        try { document.exitFullscreen(); } catch (e) {}
+    }
+}
+
+function updateFullscreenBtn() {
+    if (!fullscreenBtn) return;
+    const isFull = !!document.fullscreenElement;
+    fullscreenBtn.textContent = isFull ? '⛶ Exit Fullscreen' : '⛶ Fullscreen';
+}
+
+if (fullscreenBtn) {
+    fullscreenBtn.addEventListener('click', () => {
+        if (document.fullscreenElement) exitFullscreenControl();
+        else enterFullscreenControl();
+    });
+}
+
+document.addEventListener('fullscreenchange', () => {
+    if (!document.fullscreenElement && keyboardLocked) {
+        // Exited fullscreen some other way (e.g. OS-level override) - release the lock too.
+        if (navigator.keyboard && navigator.keyboard.unlock) { try { navigator.keyboard.unlock(); } catch (e) {} }
+        keyboardLocked = false;
+    }
+    updateFullscreenBtn();
+});
+
 function resetUI() {
     if (dataConnection) { dataConnection.close(); dataConnection = null; }
     if (mediaCall) { mediaCall.close(); mediaCall = null; }
