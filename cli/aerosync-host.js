@@ -469,13 +469,22 @@ function background() {
 function stop() {
     let pid; try { pid = parseInt(fs.readFileSync(PIDFILE, 'utf8'), 10); } catch (e) {}
     if (!pid) { console.log('No running host found.'); return; }
+    let finished = false; // rosterPost's callback and the 3s fallback can both fire - only act once
     const done = () => {
+        if (finished) return;
+        finished = true;
         try {
             if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(pid), '/T', '/F']);
             else process.kill(pid, 'SIGTERM');
             console.log('Host stopped.');
         } catch (e) { console.log('Host was not running.'); }
-        try { fs.unlinkSync(PIDFILE); } catch (e) {}
+        // Only remove the PID file if it still points at the pid we just stopped - a new
+        // background() instance (e.g. from "setup") may have already written its own pid here,
+        // and deleting it would wrongly make a running host look "Not running".
+        try {
+            const current = parseInt(fs.readFileSync(PIDFILE, 'utf8'), 10);
+            if (current === pid) fs.unlinkSync(PIDFILE);
+        } catch (e) {}
         process.exit(0);
     };
     // Tell the roster we're going offline right away (best-effort), then kill.
