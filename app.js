@@ -959,13 +959,6 @@ function handleContextMenu(e) {
 // --- KEYBOARD CONTROLS ---
 function handleKeyDown(e) {
     if (!isConnected) return;
-    
-    // ESC shortcut to release control
-    if (e.key === 'Escape') {
-        setControlMode(false);
-        return;
-    }
-
     if (!isControlEnabled) return;
     e.preventDefault();
     sendControl('keyboard', { type: 'down', key: e.key });
