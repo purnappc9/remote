@@ -13,6 +13,12 @@ const { spawn, spawnSync } = require('child_process');
 const { WebSocketServer } = require('ws');
 
 const VERSION = require('../package.json').version;
+let PKG = false; // true when running as a standalone .exe (Node's "single executable application" mode)
+try { PKG = require('node:sea').isSea(); } catch (e) { PKG = false; }
+const GH_REPO = 'purnappc9/remote';
+// Args to relaunch this program the same way it's running now: a packaged .exe takes no
+// script-path argument (it's embedded), a plain "node aerosync-host.js" needs __filename.
+function selfArgs(cmd) { return PKG ? [cmd] : [__filename, cmd]; }
 const HOME = path.join(os.homedir(), '.aerosync');
 const CONFIG = path.join(HOME, 'host.json');
 const LOGFILE = path.join(HOME, 'host.log');
@@ -92,11 +98,70 @@ function semverGt(a, b) {
 function npmCmd() { return process.platform === 'win32' ? 'npm.cmd' : 'npm'; }
 function relaunch() {
     try { fs.unlinkSync(PIDFILE); } catch (e) {}
-    try { spawn(process.execPath, [__filename, 'start'], { detached: true, stdio: 'ignore', windowsHide: true }).unref(); } catch (e) {}
+    try { spawn(process.execPath, selfArgs('start'), { detached: true, stdio: 'ignore', windowsHide: true }).unref(); } catch (e) {}
     setTimeout(() => process.exit(0), 500);
+}
+// .exe builds (no Node/npm on the machine) update by swapping the running exe for a fresh
+// download from the GitHub Release, instead of "npm install -g". Windows allows renaming a
+// program's own exe file while it's running, so: download new.exe -> rename current exe to
+// .old -> move new.exe into its place -> relaunch. The .old is cleaned up on the next start.
+function exeUpdateUrl(cb) {
+    const req = https.get({ host: 'api.github.com', path: `/repos/${GH_REPO}/releases/latest`,
+        headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'aerosync-host' }, timeout: 10000 }, r => {
+        let d = ''; r.on('data', c => d += c);
+        r.on('end', () => {
+            try {
+                const rel = JSON.parse(d);
+                const latest = String(rel.tag_name || '').replace(/^v/, '');
+                const asset = (rel.assets || []).find(a => a.name === 'aerosync-host.exe');
+                cb(null, latest, asset && asset.browser_download_url);
+            } catch (e) { cb(e); }
+        });
+    });
+    req.on('error', cb); req.on('timeout', () => { req.destroy(); cb(new Error('timeout')); });
+}
+function downloadTo(url, dest, cb, redirects = 5) {
+    https.get(url, { headers: { 'User-Agent': 'aerosync-host' } }, r => {
+        if ([301, 302, 303, 307, 308].includes(r.statusCode) && r.headers.location && redirects > 0) {
+            r.resume(); return downloadTo(r.headers.location, dest, cb, redirects - 1);
+        }
+        if (r.statusCode !== 200) { r.resume(); return cb(new Error('HTTP ' + r.statusCode)); }
+        const out = fs.createWriteStream(dest);
+        r.pipe(out);
+        out.on('finish', () => out.close(() => cb(null)));
+        out.on('error', cb);
+    }).on('error', cb);
+}
+function applyExeUpdate(downloadUrl, latest) {
+    const cur = process.execPath;
+    const tmp = cur + '.new';
+    const old = cur + '.old';
+    downloadTo(downloadUrl, tmp, (err) => {
+        if (err) { log('auto-update download failed: ' + err.message); return; }
+        try {
+            try { fs.unlinkSync(old); } catch (e) {}
+            fs.renameSync(cur, old);     // frees up `cur` while this process keeps running from it
+            fs.renameSync(tmp, cur);
+            log('auto-update installed ' + latest + ', restarting');
+            relaunch();
+        } catch (e) {
+            log('auto-update swap failed: ' + e.message);
+            try { fs.unlinkSync(tmp); } catch (e2) {}
+        }
+    });
 }
 function checkUpdate(cfg) {
     if (cfg && (cfg.autoUpdate === false || cfg.autoUpdate === 'false')) return;
+    if (PKG) {
+        exeUpdateUrl((err, latest, url) => {
+            if (err || !latest) return;
+            if (semverGt(latest, VERSION) && url) {
+                log('auto-update: ' + VERSION + ' -> ' + latest + ', downloading...');
+                applyExeUpdate(url, latest);
+            }
+        });
+        return;
+    }
     try {
         const req = https.get({ host: 'registry.npmjs.org', path: '/aerosync-host/latest', headers: { Accept: 'application/json' }, timeout: 10000 }, r => {
             let d = ''; r.on('data', c => d += c);
@@ -121,6 +186,17 @@ function startAutoUpdate(cfg) {
     if (t.unref) t.unref();
 }
 function forceUpdate() {
+    if (PKG) {
+        console.log('Checking for an update...');
+        exeUpdateUrl((err, latest, url) => {
+            if (err) { console.log('Could not check for an update: ' + err.message); return; }
+            if (!latest || !url) { console.log('No release available to update from.'); return; }
+            if (!semverGt(latest, VERSION)) { console.log('Already on the latest version (' + VERSION + ').'); return; }
+            console.log('Updating to ' + latest + '...');
+            applyExeUpdate(url, latest);
+        });
+        return;
+    }
     console.log('Updating aerosync-host to the latest version...');
     const res = spawnSync(npmCmd(), ['install', '-g', 'aerosync-host@latest'], { stdio: 'inherit', shell: process.platform === 'win32' });
     console.log(res.status === 0 ? 'Updated. Run "aerosync-host stop" then "aerosync-host bg" to apply.' : 'Update failed.');
@@ -251,6 +327,7 @@ function livePid() {
 }
 
 function start(opts) {
+    if (PKG) { try { fs.unlinkSync(process.execPath + '.old'); } catch (e) {} } // leftover from a previous self-update
     const cfg = ensureConfig(opts);
     // Single-instance guard: one host per machine, so a system can't register itself twice.
     const live = livePid();
@@ -369,7 +446,7 @@ function autostart(on) {
     if (process.platform !== 'win32') { console.log('autostart is Windows-only for now. On Linux/macOS add "aerosync-host" to your login items.'); return; }
     const f = startupFile();
     if (!on) { try { fs.unlinkSync(f); } catch (e) {} console.log('Autostart removed.'); return; }
-    const cmd = `""${process.execPath}"" ""${__filename}"" start`;
+    const cmd = PKG ? `""${process.execPath}"" start` : `""${process.execPath}"" ""${__filename}"" start`;
     fs.writeFileSync(f, `CreateObject("WScript.Shell").Run "${cmd}", 0, False\r\n`);
     console.log('Autostart on: the host starts hidden every time you sign in to Windows.');
     console.log('Start it now in the background with:  aerosync-host bg');
@@ -379,7 +456,7 @@ function background() {
     if (live) { console.log(`AeroSync host already running (pid ${live}). Use "aerosync-host status" or "aerosync-host stop".`); return; }
     const opts = { detached: true, stdio: 'ignore', windowsHide: true };
     if (process.platform === 'win32' && fs.existsSync(startupFile())) spawn('wscript.exe', [startupFile()], opts).unref();
-    else spawn(process.execPath, [__filename, 'start'], opts).unref();
+    else spawn(process.execPath, selfArgs('start'), opts).unref();
     console.log('Host started in the background. Log: ' + LOGFILE);
 }
 function stop() {
