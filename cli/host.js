@@ -129,8 +129,13 @@
                     return;
                 }
                 // Control messages: only from an authenticated connection, only if control is allowed.
-                if (conn.__authed && cfg.allowControl !== false && (data.type === 'mouse' || data.type === 'keyboard') && data.action) {
-                    if (ws && ws.readyState === 1) ws.send(JSON.stringify({ kind: 'input', type: data.type, action: data.action }));
+                if (conn.__authed && cfg.allowControl !== false && data.action) {
+                    if (data.type === 'mouse' || data.type === 'keyboard') {
+                        if (ws && ws.readyState === 1) ws.send(JSON.stringify({ kind: 'input', type: data.type, action: data.action }));
+                    } else if (data.type === 'command') {
+                        // One-shot OS commands (e.g. lock) - distinct from the input stream.
+                        if (ws && ws.readyState === 1) ws.send(JSON.stringify({ kind: 'command', action: data.action }));
+                    }
                 }
             });
         });

@@ -771,6 +771,12 @@ copyHostInfoBtn.addEventListener('click', async () => {
 
 disconnectBtn.addEventListener('click', () => { cancelAutoRetry(); resetUI(); });
 
+// ---- Lock button: locks the remote Windows session (Win+L equivalent). No elevation needed -
+// LockWorkStation is callable by the logged-in user's own process. Routed as a 'command' message
+// so host.js/aerosync-host.js can tell it apart from ordinary mouse/keyboard input.
+const lockBtn = document.getElementById('lock-btn');
+if (lockBtn) lockBtn.addEventListener('click', () => sendControl('command', 'lock'));
+
 // ---- Fullscreen + Keyboard Lock: lets Alt+Tab, Alt+F4, the Windows key, etc. reach the remote
 // system instead of being caught by the local browser/OS. Keyboard Lock only works in Chromium
 // browsers (Edge/Chrome) and only while the page is fullscreen; elsewhere it's skipped silently -

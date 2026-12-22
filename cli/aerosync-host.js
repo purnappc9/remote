@@ -390,6 +390,13 @@ function start(opts) {
             else if (m.kind === 'log') log('host: ' + m.msg);
             else if (m.kind === 'status' && m.state === 'capture-failed')
                 log('hint: screen capture blocked. Try: aerosync-host config captureSource "Screen 1"  (multi-monitor) or run with --show');
+            else if (m.kind === 'command' && m.action === 'lock') {
+                // Win+L equivalent. No elevation needed - any logged-in user can lock their own session.
+                log('host: locking workstation (remote request)');
+                if (process.platform === 'win32') { try { spawnSync('rundll32.exe', ['user32.dll,LockWorkStation'], { stdio: 'ignore' }); } catch (e) {} }
+                else if (process.platform === 'darwin') { try { spawnSync('pmset', ['displaysleepnow'], { stdio: 'ignore' }); } catch (e) {} }
+                else log('lock not supported on this OS yet');
+            }
         });
         const ping = setInterval(() => { try { ws.ping(); lastBridge = Date.now(); } catch (e) {} }, 15000);
         ws.on('close', () => clearInterval(ping));
