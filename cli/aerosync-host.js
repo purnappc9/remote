@@ -222,7 +222,7 @@ function ensureConfig(opts) {
         c.__new = true;
     } else {
         let changed = false;
-        if (c.key) { c.key = ''; changed = true; }  // Access Keys removed: username alone connects
+        if (c.key) { c.key = ''; changed = true; }  // Access Keys removed: devices are approved once instead (devices.json)
         if (!c.uid) { c.uid = crypto.randomUUID(); changed = true; }                 // stable support UID (older installs)
         if (!Array.isArray(c.usernames)) { c.usernames = c.username ? [c.username] : []; changed = true; } // multi-username list
         if (changed) saveConfig(c);
@@ -319,6 +319,119 @@ function startInput() {
     };
 }
 
+// ---------- device approval ----------
+// Each connecting browser owns a private key; its fingerprint must be approved once on this PC.
+const DEVICES = path.join(HOME, 'devices.json');
+const APPROVE_MS = 120000;
+function loadDevices() {
+    let d; try { d = JSON.parse(fs.readFileSync(DEVICES, 'utf8')); } catch (e) {}
+    d = d || {};
+    return { approved: Array.isArray(d.approved) ? d.approved : [], pending: Array.isArray(d.pending) ? d.pending : [] };
+}
+function saveDevices(d) {
+    fs.mkdirSync(HOME, { recursive: true });
+    const tmp = DEVICES + '.' + process.pid + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(d, null, 2), { mode: 0o600 });
+    fs.renameSync(tmp, DEVICES);
+}
+const isApproved = fp => loadDevices().approved.some(d => d.fp === fp);
+// Same 6 digits are shown on the connecting device, so you can tell whose request this is.
+function pairCode(fp) { const n = String(parseInt(fp.slice(0, 12), 16) % 1000000).padStart(6, '0'); return n.slice(0, 3) + ' ' + n.slice(3); }
+function cleanName(s) { return String(s || '').replace(/[^\x20-\x7e]/g, '').trim().slice(0, 40) || 'Unknown device'; }
+function approveDevice(fp, name) {
+    const d = loadDevices();
+    d.pending = d.pending.filter(p => p.fp !== fp);
+    if (!d.approved.some(a => a.fp === fp)) d.approved.push({ fp, name, added: new Date().toISOString() });
+    saveDevices(d);
+}
+function dropPending(fp) { const d = loadDevices(); d.pending = d.pending.filter(p => p.fp !== fp); saveDevices(d); }
+
+// Windows prompt. The device name is untrusted, so it goes in through the environment, never into the script text.
+const PROMPT_PS = `
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+[System.Windows.Forms.Application]::EnableVisualStyles()
+$f = New-Object System.Windows.Forms.Form
+$f.Text = 'AeroSync'; $f.ClientSize = '420,190'; $f.FormBorderStyle = 'FixedDialog'
+$f.MaximizeBox = $false; $f.MinimizeBox = $false; $f.TopMost = $true; $f.StartPosition = 'CenterScreen'
+$f.Font = New-Object System.Drawing.Font('Segoe UI', 10)
+$l = New-Object System.Windows.Forms.Label
+$l.UseMnemonic = $false; $l.Location = '20,16'; $l.Size = '380,110'
+$l.Text = 'Allow this device to see and control this PC?' + [Environment]::NewLine + [Environment]::NewLine + $env:AEROSYNC_DEVICE + [Environment]::NewLine + 'Code: ' + $env:AEROSYNC_CODE + [Environment]::NewLine + [Environment]::NewLine + 'Allow only if the same code is on your device.'
+$d = New-Object System.Windows.Forms.Button
+$d.Text = 'Deny'; $d.Location = '300,140'; $d.Size = '100,34'; $d.DialogResult = 'No'; $d.TabIndex = 0
+$a = New-Object System.Windows.Forms.Button
+$a.Text = 'Allow'; $a.Location = '190,140'; $a.Size = '100,34'; $a.DialogResult = 'Yes'; $a.TabIndex = 1
+$f.Controls.AddRange(@($l, $d, $a)); $f.CancelButton = $d; $f.ActiveControl = $d
+$t = New-Object System.Windows.Forms.Timer
+$t.Interval = ${APPROVE_MS}; $t.Add_Tick({ $f.DialogResult = 'Abort' }); $t.Start()
+$r = $f.ShowDialog()
+if ($r -eq 'Yes') { exit 10 } elseif ($r -eq 'Abort') { exit 12 } else { exit 11 }
+`;
+function showPrompt(name, code, cb) {
+    if (process.platform !== 'win32') return null; // elsewhere: aerosync-host approve <code>
+    // windowsHide would also hide the dialog itself, so hide only the console via -WindowStyle.
+    const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
+        '-EncodedCommand', Buffer.from(PROMPT_PS, 'utf16le').toString('base64')],
+        { stdio: 'ignore', env: Object.assign({}, process.env, { AEROSYNC_DEVICE: name, AEROSYNC_CODE: code }) });
+    child.on('error', e => log('approval prompt failed: ' + e.message));
+    child.on('exit', c => { if (c === 10) cb('allow'); else if (c === 11) cb('denied'); else if (c !== 12 && c !== null) log('approval prompt closed (' + c + '); use: aerosync-host approve ' + code.replace(' ', '')); });
+    return child;
+}
+
+// One request at a time; repeated refusals pause new prompts so a stranger cannot spam the screen.
+let request = null, refusals = 0, quietUntil = 0;
+function requestApproval(fp, rawName, reply) {
+    if (isApproved(fp)) return reply({ ok: true });
+    const name = cleanName(rawName), code = pairCode(fp);
+    if (request && request.fp === fp) { request.replies.push(reply); return reply({ pending: true, code }); }
+    if (request || Date.now() < quietUntil) { log('ignored a request from an unapproved device (' + name + ')'); return reply({ ok: false, reason: 'busy' }); }
+    const r = request = { fp, replies: [reply] };
+    const finish = result => {
+        if (request !== r) return;
+        request = null;
+        clearInterval(r.poll); clearTimeout(r.timer);
+        if (r.child) { try { r.child.kill(); } catch (e) {} }
+        if (result === 'allow') { approveDevice(fp, name); refusals = 0; log('device approved: ' + name + ' (' + code + ')'); }
+        else {
+            dropPending(fp);
+            quietUntil = Date.now() + (++refusals >= 3 ? 600000 : 10000);
+            log('device not approved (' + result + '): ' + name + ' (' + code + ')');
+        }
+        r.replies.forEach(x => x(result === 'allow' ? { ok: true } : { ok: false, reason: result }));
+    };
+    const d = loadDevices();
+    d.pending = [{ fp, name, code, at: new Date().toISOString() }];
+    saveDevices(d);
+    log('new device wants to connect: ' + name + ' | code ' + code + ' | click Allow, or run: aerosync-host approve ' + code.replace(' ', ''));
+    reply({ pending: true, code });
+    r.child = showPrompt(name, code, finish);
+    r.poll = setInterval(() => { if (isApproved(fp)) finish('allow'); }, 1000); // approved from the command line
+    r.timer = setTimeout(() => finish('timeout'), APPROVE_MS);
+}
+
+function listDevices() {
+    const d = loadDevices();
+    if (!d.approved.length) console.log('No approved devices yet. Connect from a device and click Allow on this PC.');
+    d.approved.forEach((a, i) => console.log(`  ${i + 1}. ${a.name}   code ${pairCode(a.fp)}   added ${String(a.added).slice(0, 10)}`));
+    d.pending.filter(p => Date.now() - Date.parse(p.at) < APPROVE_MS).forEach(p => console.log(`  waiting: ${p.name}   code ${p.code}`));
+}
+function approveCode(raw) {
+    const want = String(raw || '').replace(/\D/g, '');
+    const p = loadDevices().pending.find(x => x.code.replace(' ', '') === want && Date.now() - Date.parse(x.at) < APPROVE_MS);
+    if (!want || !p) { console.log('No waiting device with that code. Try connecting again, then: aerosync-host approve <code>'); process.exitCode = 1; return; }
+    approveDevice(p.fp, p.name);
+    console.log('Approved: ' + p.name);
+}
+function forgetDevice(which) {
+    const d = loadDevices();
+    if (which === 'all') { d.approved = []; saveDevices(d); console.log('All devices removed. Each one needs Allow again.'); return; }
+    const i = /^\d+$/.test(which || '') ? parseInt(which, 10) - 1 : -1;
+    if (!d.approved[i]) { console.log('Usage: aerosync-host forget <number from "aerosync-host devices" | all>'); process.exitCode = 1; return; }
+    const [gone] = d.approved.splice(i, 1);
+    saveDevices(d);
+    console.log('Removed: ' + gone.name + '. It is disconnected within a few seconds.');
+}
+
 // ---------- main host ----------
 function livePid() {
     let pid; try { pid = parseInt(fs.readFileSync(PIDFILE, 'utf8'), 10); } catch (e) { return 0; }
@@ -388,6 +501,8 @@ function start(opts) {
                 if (input) input.send({ type: m.type, action: m.action });
             }
             else if (m.kind === 'log') log('host: ' + m.msg);
+            else if (m.kind === 'auth-check' && /^[0-9a-f]{64}$/.test(m.fp))
+                requestApproval(m.fp, m.name, r => { if (ws.readyState === 1) ws.send(JSON.stringify(Object.assign({ kind: 'auth-result', rid: m.rid }, r))); });
             else if (m.kind === 'status' && m.state === 'capture-failed')
                 log('hint: screen capture blocked. Try: aerosync-host config captureSource "Screen 1"  (multi-monitor) or run with --show');
             else if (m.kind === 'command' && m.action === 'lock') {
@@ -399,7 +514,9 @@ function start(opts) {
             }
         });
         const ping = setInterval(() => { try { ws.ping(); lastBridge = Date.now(); } catch (e) {} }, 15000);
-        ws.on('close', () => clearInterval(ping));
+        // Keep the page's view of approved devices fresh, so "forget" disconnects a live session.
+        const sync = setInterval(() => { try { ws.send(JSON.stringify({ kind: 'approved-list', fps: loadDevices().approved.map(d => d.fp) })); } catch (e) {} }, 3000);
+        ws.on('close', () => { clearInterval(ping); clearInterval(sync); });
     });
 
     function launchBrowser() {
@@ -520,6 +637,9 @@ function help() {
   aerosync-host add-user <name> also appear under another username (live, no restart)
   aerosync-host remove-user <name>  stop appearing under a username
   aerosync-host users           list this system's usernames
+  aerosync-host devices         list the devices allowed to connect
+  aerosync-host approve <code>  allow a waiting device (same as clicking Allow)
+  aerosync-host forget <n|all>  remove an allowed device
 
   Options: --name "<device name>"  --port <n>  --show (show the capture window for debugging)
   Connect from ${WEB_CLIENT}`);
@@ -554,7 +674,7 @@ switch (cmd) {
         autostart(true);
         stop();
         background();
-        console.log('Done. On any device, open the web client and type the username above to connect.');
+        console.log('Done. On any device, open the web client and type the username above, then click Allow on this PC the first time.');
         break;
     }
     case 'info': printInfo(ensureConfig(opts)); break;
@@ -562,6 +682,9 @@ switch (cmd) {
     case 'stop': stop(); break;
     case 'status': status(); break;
     case 'update': forceUpdate(); break;
+    case 'devices': listDevices(); break;
+    case 'approve': approveCode(pos.slice(1).join('')); break;
+    case 'forget': forgetDevice(pos[1]); break;
     case 'autostart': autostart(pos[1] !== 'off'); break;
     case 'set-turn': { const c = ensureConfig(opts); const v = pos.slice(1).join(' ');
         if (v && !parseIceServers(v).length) { console.log('Could not parse that TURN value.'); process.exit(1); }
@@ -582,7 +705,7 @@ switch (cmd) {
         if (['allowControl', 'forceRelay', 'show'].includes(k)) v = /^(1|true|on|yes)$/i.test(v);
         c[k] = v; delete c.__new; saveConfig(c); console.log(`${k} = ${JSON.stringify(v)}`); break; }
     case 'no-key':
-    case 'new-key': console.log('Access Keys are no longer used - the username alone connects.'); break;
+    case 'new-key': console.log('Access Keys are no longer used - each new device is allowed once on this PC instead (see: aerosync-host devices).'); break;
     case 'set-user': { const c = ensureConfig(opts); const nu = pos.slice(1).join(' ').trim(); const nid = aeroId(nu);
         if (!nid) { console.log('Usage: aerosync-host set-user <username-or-email>'); process.exit(1); }
         const extras = (Array.isArray(c.usernames) ? c.usernames : []).filter(u => aeroId(u) !== nid);

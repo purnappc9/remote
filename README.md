@@ -35,13 +35,13 @@ aerosync-host set-user purna      # pick a name you'll type to connect
 aerosync-host setup               # register + autostart + run hidden in background
 ```
 
-`setup` prints the device’s **Username**, **UID**, and **Access Key**, turns on autostart (starts hidden every time you sign in to Windows), and launches it.
+`setup` prints the device’s **Username** and **UID**, turns on autostart (starts hidden every time you sign in to Windows), and launches it.
 
 > On Windows PowerShell, if `npm` is blocked by the execution policy, use `npm.cmd` instead of `npm`.
 
 ### 2. Connect (from any device)
 
-Open **https://purnappc9.github.io/remote/** → **Join a Session** → type the username (`purna`) → **Connect**.
+Open **https://purnappc9.github.io/remote/** → **Join a Session** → type the username (`purna`) → **Connect**. The first time, click **Allow** on the host PC.
 
 That’s it on the same network. For a **different** network (mobile data, office ↔ home) you also need a relay — see below.
 
@@ -113,26 +113,30 @@ Then connect to any of them by typing its name (or bookmark a one‑tap link per
 | `aerosync-host` | run in this window (shows the log) |
 | `aerosync-host setup` | register + autostart + start in background |
 | `aerosync-host set-user <name>` | connect by a username/email instead of a random ID |
-| `aerosync-host info` | show Username, UID, ID and Access Key |
+| `aerosync-host info` | show Username, UID and ID |
 | `aerosync-host status` | running? + last log lines |
 | `aerosync-host bg` / `stop` | start in the background / stop |
 | `aerosync-host autostart on\|off` | start on Windows login |
 | `aerosync-host use-server <code>` | point at your relay (signaling + TURN) |
 | `aerosync-host set-turn "<turn url or JSON>"` | set TURN only |
 | `aerosync-host set-signaling <host>` | set signaling only |
-| `aerosync-host no-key` | remove the Access Key (connect with the name alone) |
-| `aerosync-host new-key` | rotate the Access Key |
+| `aerosync-host devices` | list the devices allowed to connect |
+| `aerosync-host approve <code>` | allow a waiting device (same as clicking Allow) |
+| `aerosync-host forget <n\|all>` | remove an allowed device |
 | `aerosync-host config <key> <value>` | `name`, `fps`, `port`, `captureSource`, `browser`, `allowControl`, `forceRelay` |
 
 Options: `--user "<name>"`, `--name "<device name>"`, `--port <n>`, `--show` (show the capture window for debugging).
 
 ---
 
-## Access keys & security
+## Security: approve each device once
 
-- Registering a host creates a secret **Access Key**. A client must send it to view/control — so even if someone guesses your username, they can’t control your PC without the key.
-- `no-key` mode drops that requirement (anyone with the name + relay can connect). Convenient for your own devices; not for anything sensitive.
-- The host still has to be running, and (browser rule) the web host must click **Start Sharing** — the headless CLI host shares automatically.
+- The first time a browser connects, the host PC shows **Allow / Deny** with a 6-digit code. Allow it only if the same code is on your device. After that, the device connects without asking.
+- Each browser holds its own private key, which never leaves it. The host checks a signed challenge every time, so knowing the username is not enough to connect.
+- Clearing the browser's site data, or using another browser or a private window, counts as a new device.
+- No reply within 2 minutes counts as no. Three refusals in a row pause new requests for 10 minutes.
+- `aerosync-host devices` lists allowed devices and `aerosync-host forget <n>` removes one, including a live session.
+- This covers the `aerosync-host` CLI (1.1.4 and newer). Sharing from the web page's own host mode does not ask for approval.
 
 ---
 
@@ -142,7 +146,7 @@ Nothing lives on a server account. Everything is a local file or browser storage
 
 | What | Where |
 |---|---|
-| Host identity + relay settings (UID, id, username, key, TURN/signaling, fps, port) | **`~/.aerosync/host.json`** on each host PC (plus `host.log`, `host.pid`) |
+| Host identity + relay settings (UID, id, username, TURN/signaling, fps, port) | **`~/.aerosync/host.json`** on each host PC (plus `devices.json` for allowed devices, `host.log`, `host.pid`) |
 | Client settings (saved relay, TURN, saved devices, auto‑connect) | the **browser’s localStorage** on the connecting device |
 | Relay config (TURN credentials, certs) | **`/etc/aerosync/`** on the relay VM |
 | Who’s online right now | only in the signaling server’s **memory** (transient) |

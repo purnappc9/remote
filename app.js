@@ -274,6 +274,49 @@ function safeEqual(a, b) {
     let d = 0; for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
     return d === 0;
 }
+// ---- This browser's identity: a private key that never leaves it (non-extractable, in IndexedDB) ----
+// Hosts approve the key once, then recognise it by a signed challenge. No key or password to type.
+const toHex = buf => Array.from(new Uint8Array(buf), x => x.toString(16).padStart(2, '0')).join('');
+function keyStore(mode, fn) {
+    return new Promise((resolve, reject) => {
+        const open = indexedDB.open('aerosync', 1);
+        open.onupgradeneeded = () => open.result.createObjectStore('keys');
+        open.onerror = () => reject(open.error);
+        open.onsuccess = () => {
+            const db = open.result, tx = db.transaction('keys', mode), rq = fn(tx.objectStore('keys'));
+            tx.oncomplete = () => { db.close(); resolve(rq.result); };
+            tx.onerror = tx.onabort = () => { db.close(); reject(tx.error); };
+        };
+    });
+}
+let deviceKeyPromise = null;
+function getDeviceKey() {
+    if (!deviceKeyPromise) deviceKeyPromise = (async () => {
+        let pair = null;
+        try { pair = await keyStore('readonly', s => s.get('device')); } catch (e) {}
+        if (!pair) {
+            pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
+            try { // add() fails if another tab saved a key first; then use that one
+                await keyStore('readwrite', s => s.add(pair, 'device'));
+                if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+            } catch (e) { try { pair = (await keyStore('readonly', s => s.get('device'))) || pair; } catch (e2) {} }
+        }
+        return { priv: pair.privateKey, pub: toHex(await crypto.subtle.exportKey('raw', pair.publicKey)) };
+    })().catch(e => { deviceKeyPromise = null; throw e; });
+    return deviceKeyPromise;
+}
+function describeDevice() {
+    const ua = navigator.userAgent;
+    const b = /Edg/.test(ua) ? 'Edge' : /OPR/.test(ua) ? 'Opera' : /SamsungBrowser/.test(ua) ? 'Samsung Internet' : /Firefox|FxiOS/.test(ua) ? 'Firefox' : /Chrome|CriOS/.test(ua) ? 'Chrome' : /Safari/.test(ua) ? 'Safari' : 'Browser';
+    const o = /Android/.test(ua) ? 'Android' : /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : /Windows/.test(ua) ? 'Windows' : /Mac OS/.test(ua) ? 'Mac' : /CrOS/.test(ua) ? 'ChromeOS' : /Linux/.test(ua) ? 'Linux' : 'unknown system';
+    return b + ' on ' + o;
+}
+const AUTH_MESSAGES = {
+    denied: 'The host PC denied this device.',
+    timeout: 'Nobody clicked Allow on the host PC in time. Connect again to retry.',
+    busy: 'The host PC is not taking new device requests right now. Wait a little and retry.',
+    update: 'This page is out of date. Refresh it and connect again.'
+};
 let idRetries = 0, authFails = 0, authLockedUntil = 0, pendingClientId = null, pendingConn = null;
 let keepClientStatus = false;
 let autoRetry = null, autoRetryTimer = null, pendingAutoDevice = null;
@@ -637,19 +680,31 @@ function connectToHost(hostId, key, isAuto = false) {
     conn.on('open', () => {
         clearTimeout(connectionTimeout);
         clientStatusText.textContent = 'Requesting stream...';
-        setTimeout(() => {
+        setTimeout(async () => {
+            let pubKey; // hosts before 1.1.4 ignore it
+            try { pubKey = (await getDeviceKey()).pub; } catch (e) { diag('device key unavailable: ' + e.message); }
             if (conn.open) {
-                conn.send({ type: 'system', action: 'request-stream', clientId: peer.id, key: key || '' });
+                conn.send({ type: 'system', action: 'request-stream', clientId: peer.id, key: key || '', pubKey, deviceName: describeDevice() });
             }
         }, 500);
     });
 
-    conn.on('data', (data) => {
+    conn.on('data', async (data) => {
         if (!data || data.type !== 'system') return;
-        if (data.action === 'auth-failed') {
+        if (data.action === 'challenge') {
+            try {
+                const { priv } = await getDeviceKey();
+                const msg = new TextEncoder().encode(`aerosync-auth-v1|${conn.peer}|${peer.id}|${String(data.nonce)}`);
+                const sig = toHex(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, priv, msg));
+                if (conn.open) conn.send({ type: 'system', action: 'challenge-response', sig });
+            } catch (e) { diag('could not sign challenge: ' + e.message); }
+        } else if (data.action === 'approval-pending') {
+            clientStatusText.textContent = `First time on this PC: click Allow on the host. Code: ${data.code}`;
+            clientStatusMsg.style.color = '#e3b341';
+        } else if (data.action === 'auth-failed') {
             cancelAutoRetry();
             keepClientStatus = true;
-            clientStatusText.textContent = data.locked ? 'Too many wrong keys. Wait a minute and retry.' : 'Wrong Access Key for this host.';
+            clientStatusText.textContent = AUTH_MESSAGES[data.reason] || (data.locked ? 'Too many wrong keys. Wait a minute and retry.' : 'Wrong Access Key for this host.');
             clientStatusMsg.style.color = '#f85149';
             connectBtn.disabled = false;
         } else if (data.action === 'waiting') {

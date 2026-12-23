@@ -12,10 +12,10 @@ npm install -g aerosync-host
 aerosync-host setup --name "Office PC"
 ```
 
-`setup` registers the PC, prints its **ID** and **Access Key**, turns on autostart and starts the host hidden in the background.
+`setup` registers the PC, prints its **Username** and **ID**, turns on autostart and starts the host hidden in the background.
 
-On the device you connect from, open the web client, choose **Join a Session**, enter the ID and Access Key and tick
-**Save this device** and **Auto-connect**. You only do this once. After that it connects by itself whenever the host PC is on.
+On the device you connect from, open the web client, choose **Join a Session**, type the username and pick the system.
+The first time, the host PC shows **Allow / Deny** with a 6-digit code: click **Allow** if the same code is on your device. You only do this once per device.
 
 ## Your own relay server (Oracle Cloud): the most stable option behind firewalls and VPNs
 
@@ -36,24 +36,26 @@ Signaling (wss) and TURN (TLS) both run on port **443**, so they get through mos
 |---|---|
 | `aerosync-host` | run in this window (shows the log) |
 | `aerosync-host setup` | register + autostart + start in the background |
-| `aerosync-host info` | show ID and Access Key |
+| `aerosync-host info` | show username, UID and ID |
 | `aerosync-host status` | running or not, plus the last log lines |
 | `aerosync-host bg` / `stop` | start in the background / stop |
 | `aerosync-host autostart on\|off` | start on Windows login |
 | `aerosync-host use-server <code>` | use your Oracle relay |
 | `aerosync-host set-turn "<turn url or JSON>"` | TURN only |
 | `aerosync-host set-signaling <host>` | signaling only |
-| `aerosync-host new-key` | rotate the Access Key |
+| `aerosync-host devices` | list the devices allowed to connect |
+| `aerosync-host approve <code>` | allow a waiting device (same as clicking Allow) |
+| `aerosync-host forget <n\|all>` | remove an allowed device |
 | `aerosync-host config <key> <value>` | `name`, `fps`, `port`, `captureSource`, `browser`, `allowControl`, `forceRelay`, `show` |
 
-Config and log: `%USERPROFILE%\.aerosync\host.json` and `host.log`.
+Config, allowed devices and log: `host.json`, `devices.json` and `host.log` in `%USERPROFILE%\.aerosync`.
 
 ## How it works
 
 - Node serves a tiny host page on `127.0.0.1` and opens it in a hidden Edge/Chrome window that captures the whole screen
   (`--auto-select-desktop-capture-source`, so no picker appears).
-- The page speaks the same protocol as the web host: PeerJS, the Access Key check and a lockout after 5 wrong keys.
-- Mouse and keyboard events from an authenticated client go over a local WebSocket (locked to the page's origin and a per-run token)
+- The page speaks the same protocol as the web host: PeerJS, plus a signed challenge that proves which device is connecting.
+- Mouse and keyboard events from an approved device go over a local WebSocket (locked to the page's origin and a per-run token)
   to a PowerShell `SendInput` helper. No native npm modules are needed.
 - A watchdog restarts the capture browser and the input helper if either one stops.
 

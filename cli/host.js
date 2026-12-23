@@ -5,8 +5,10 @@
     const token = new URLSearchParams(location.search).get('t') || '';
     const statusEl = document.getElementById('s');
     let ws = null, cfg = null, peer = null, stream = null;
-    let authFails = 0, lockedUntil = 0, idRetries = 0, sigIndex = 0, sigRetries = 0;
+    let idRetries = 0, sigIndex = 0, sigRetries = 0, nextRid = 0;
     const calls = new Set();
+    const waitingAuth = new Map();  // rid -> callback(result) while the Node process decides
+    const authedConns = new Set();  // approved, currently connected clients
 
     function log(msg) {
         statusEl.textContent = msg;
@@ -15,17 +17,54 @@
     function status(state, extra) {
         if (ws && ws.readyState === 1) ws.send(JSON.stringify(Object.assign({ kind: 'status', state }, extra || {})));
     }
-    function safeEqual(a, b) {
-        a = String(a || ''); b = String(b || '');
-        if (a.length !== b.length) return false;
-        let d = 0; for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
-        return d === 0;
+
+    // ---- device approval: a client proves it owns its key, then the Node process checks the approved list ----
+    const hex = buf => Array.from(new Uint8Array(buf), x => x.toString(16).padStart(2, '0')).join('');
+    const unhex = s => new Uint8Array((String(s).match(/../g) || []).map(h => parseInt(h, 16)));
+    async function verifyDevice(pubHex, sigHex, message) {
+        if (!/^04[0-9a-f]{128}$/.test(pubHex) || !/^[0-9a-f]{128}$/.test(sigHex)) return null;
+        const raw = unhex(pubHex);
+        const key = await crypto.subtle.importKey('raw', raw, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+        const ok = await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, unhex(sigHex), new TextEncoder().encode(message));
+        return ok ? hex(await crypto.subtle.digest('SHA-256', raw)) : null;
+    }
+    function askNode(fp, name, cb) {
+        if (!ws || ws.readyState !== 1) return cb({ ok: false, reason: 'busy' });
+        const rid = ++nextRid;
+        waitingAuth.set(rid, cb);
+        ws.send(JSON.stringify({ kind: 'auth-check', rid, fp, name }));
+    }
+    function onNodeMessage(ev) {
+        let m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+        if (m.kind === 'auth-result') {
+            const cb = waitingAuth.get(m.rid);
+            if (!cb) return;
+            if (!m.pending) waitingAuth.delete(m.rid);
+            cb(m);
+        } else if (m.kind === 'approved-list') {
+            authedConns.forEach(c => { if (!m.fps.includes(c.__fp)) { log('access removed, disconnecting device'); dropClient(c); } });
+        }
+    }
+    function dropClient(conn) {
+        conn.__authed = false;
+        authedConns.delete(conn);
+        if (conn.__call) { try { conn.__call.close(); } catch (e) {} }
+        try { conn.close(); } catch (e) {}
+    }
+    function refuse(conn, reason) {
+        try { conn.send({ type: 'system', action: 'auth-failed', reason }); } catch (e) {}
+        setTimeout(() => { try { conn.close(); } catch (e) {} }, 400);
     }
 
     function connectBridge() {
         ws = new WebSocket(`ws://${location.host}/bridge?t=${encodeURIComponent(token)}`);
         ws.onopen = () => { log('bridge connected'); if (!cfg) loadConfig(); };
-        ws.onclose = () => setTimeout(connectBridge, 2000);
+        ws.onmessage = onNodeMessage;
+        ws.onclose = () => {
+            waitingAuth.forEach(cb => cb({ ok: false, reason: 'busy' }));
+            waitingAuth.clear();
+            setTimeout(connectBridge, 2000);
+        };
     }
 
     async function loadConfig() {
@@ -105,27 +144,46 @@
             }
         });
 
+        function startStream(conn) {
+            if (!stream) { try { conn.send({ type: 'system', action: 'waiting' }); } catch (e) {} return; }
+            const call = p.call(conn.peer, stream);
+            conn.__call = call;
+            calls.add(call);
+            call.on('close', () => { calls.delete(call); log('client disconnected'); });
+            log('client connected, streaming');
+            status('streaming');
+        }
+
         p.on('connection', conn => {
             log('client connecting');
+            conn.on('close', () => { conn.__authed = false; authedConns.delete(conn); });
             conn.on('data', data => {
                 if (!data) return;
                 if (data.type === 'system' && data.action === 'request-stream') {
-                    const locked = Date.now() < lockedUntil;
-                    if (false) { // Access Keys removed: username alone connects
-                        if (!locked && ++authFails >= 5) { lockedUntil = Date.now() + 60000; authFails = 0; }
-                        log('rejected a wrong access key');
-                        try { conn.send({ type: 'system', action: 'auth-failed', locked }); } catch (e) {}
-                        setTimeout(() => conn.close(), 400);
-                        return;
-                    }
-                    authFails = 0;
-                    conn.__authed = true;
-                    if (!stream) { try { conn.send({ type: 'system', action: 'waiting' }); } catch (e) {} return; }
-                    const call = p.call(data.clientId, stream);
-                    calls.add(call);
-                    call.on('close', () => { calls.delete(call); log('client disconnected'); });
-                    log('client connected, streaming');
-                    status('streaming');
+                    // Step 1: challenge. The device key must sign this nonce, so nothing sent here can be replayed.
+                    if (conn.__authed || conn.__pub) return;
+                    if (typeof data.pubKey !== 'string') { log('refused a web client without a device key'); return refuse(conn, 'update'); }
+                    conn.__pub = data.pubKey;
+                    conn.__name = String(data.deviceName || '');
+                    conn.__nonce = hex(crypto.getRandomValues(new Uint8Array(32)));
+                    try { conn.send({ type: 'system', action: 'challenge', nonce: conn.__nonce }); } catch (e) {}
+                    return;
+                }
+                if (data.type === 'system' && data.action === 'challenge-response') {
+                    // Step 2: check the signature (bound to this host, this client and this nonce), then the approved list.
+                    const nonce = conn.__nonce;
+                    conn.__nonce = null; // single use
+                    if (!nonce) return;
+                    verifyDevice(conn.__pub, String(data.sig || ''), `aerosync-auth-v1|${p.id}|${conn.peer}|${nonce}`).catch(() => null).then(fp => {
+                        if (!fp) { log('refused a device with a bad signature'); return refuse(conn, 'denied'); }
+                        askNode(fp, conn.__name, r => {
+                            if (!conn.open) return;
+                            if (r.pending) { try { conn.send({ type: 'system', action: 'approval-pending', code: r.code }); } catch (e) {} return; }
+                            if (!r.ok) return refuse(conn, r.reason || 'denied');
+                            conn.__fp = fp; conn.__authed = true; authedConns.add(conn);
+                            startStream(conn);
+                        });
+                    });
                     return;
                 }
                 // Control messages: only from an authenticated connection, only if control is allowed.
