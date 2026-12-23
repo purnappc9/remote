@@ -160,6 +160,8 @@
             conn.on('data', data => {
                 if (!data) return;
                 if (data.type === 'system' && data.action === 'request-stream') {
+                    // Default: the username alone connects, no prompt. Approval is opt-in (config approveDevices on).
+                    if (!cfg.approveDevices) { conn.__authed = true; startStream(conn); return; }
                     // Step 1: challenge. The device key must sign this nonce, so nothing sent here can be replayed.
                     if (conn.__authed || conn.__pub) return;
                     if (typeof data.pubKey !== 'string') { log('refused a web client without a device key'); return refuse(conn, 'update'); }

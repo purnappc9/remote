@@ -15,7 +15,7 @@ aerosync-host setup --name "Office PC"
 `setup` registers the PC, prints its **Username** and **ID**, turns on autostart and starts the host hidden in the background.
 
 On the device you connect from, open the web client, choose **Join a Session**, type the username and pick the system.
-The first time, the host PC shows a notification: click **Approve**. You only do this once per device.
+Tick **Save this device** and **Auto-connect** to connect by itself from then on.
 
 ## Your own relay server (Oracle Cloud): the most stable option behind firewalls and VPNs
 
@@ -46,7 +46,7 @@ Signaling (wss) and TURN (TLS) both run on port **443**, so they get through mos
 | `aerosync-host devices` | list the devices allowed to connect |
 | `aerosync-host approve` | allow the waiting device (same as clicking Approve) |
 | `aerosync-host forget <n\|all>` | remove an allowed device |
-| `aerosync-host config <key> <value>` | `name`, `fps`, `port`, `captureSource`, `browser`, `allowControl`, `forceRelay`, `show` |
+| `aerosync-host config <key> <value>` | `name`, `fps`, `port`, `captureSource`, `browser`, `allowControl`, `forceRelay`, `show`, `approveDevices` (ask before a new device can connect, off by default) |
 
 Config, allowed devices and log: `host.json`, `devices.json` and `host.log` in `%USERPROFILE%\.aerosync`.
 
@@ -54,8 +54,8 @@ Config, allowed devices and log: `host.json`, `devices.json` and `host.log` in `
 
 - Node serves a tiny host page on `127.0.0.1` and opens it in a hidden Edge/Chrome window that captures the whole screen
   (`--auto-select-desktop-capture-source`, so no picker appears).
-- The page speaks the same protocol as the web host: PeerJS, plus a signed challenge that proves which device is connecting.
-- Mouse and keyboard events from an approved device go over a local WebSocket (locked to the page's origin and a per-run token)
+- The page speaks the same protocol as the web host: PeerJS and, only if `approveDevices` is on, a signed challenge that proves which device is connecting.
+- Mouse and keyboard events from a connected client go over a local WebSocket (locked to the page's origin and a per-run token)
   to a PowerShell `SendInput` helper. No native npm modules are needed.
 - A watchdog restarts the capture browser and the input helper if either one stops.
 

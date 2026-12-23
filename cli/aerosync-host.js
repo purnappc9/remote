@@ -222,7 +222,7 @@ function ensureConfig(opts) {
         c.__new = true;
     } else {
         let changed = false;
-        if (c.key) { c.key = ''; changed = true; }  // Access Keys removed: devices are approved once instead (devices.json)
+        if (c.key) { c.key = ''; changed = true; }  // Access Keys removed: username alone connects (optional: approveDevices)
         if (!c.uid) { c.uid = crypto.randomUUID(); changed = true; }                 // stable support UID (older installs)
         if (!Array.isArray(c.usernames)) { c.usernames = c.username ? [c.username] : []; changed = true; } // multi-username list
         if (changed) saveConfig(c);
@@ -320,6 +320,7 @@ function startInput() {
 }
 
 // ---------- device approval ----------
+// Off by default. Turn on with: aerosync-host config approveDevices on
 // Each connecting browser owns a private key; its fingerprint must be approved once on this PC.
 const DEVICES = path.join(HOME, 'devices.json');
 const APPROVE_MS = 120000;
@@ -495,7 +496,7 @@ function start(opts) {
         if (u.pathname === '/config.json' && okToken) {
             const sigs = [parseSignaling(cfg.signaling), DEFAULT_SIGNALING].filter(Boolean);
             res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-            return res.end(JSON.stringify({ id: deviceId(cfg), key: '', fps: cfg.fps, allowControl: cfg.allowControl !== false,
+            return res.end(JSON.stringify({ id: deviceId(cfg), key: '', fps: cfg.fps, allowControl: cfg.allowControl !== false, approveDevices: cfg.approveDevices === true,
                 forceRelay: !!cfg.forceRelay, signaling: sigs, iceServers: parseIceServers(cfg.turn).concat(DEFAULT_ICE) }));
         }
         res.writeHead(404); res.end();
@@ -649,7 +650,8 @@ function help() {
   aerosync-host set-turn "<turn:user:pass@host:443?transport=tcp | JSON iceServers>"
   aerosync-host set-signaling "<host[:port][/path]>"
   aerosync-host use-server <code>  use your own Oracle relay (see server/setup-oracle.sh)
-  aerosync-host config <key> <value>   name, fps, port, captureSource, browser, allowControl, forceRelay, autoUpdate
+  aerosync-host config <key> <value>   name, fps, port, captureSource, browser, allowControl, forceRelay, autoUpdate,
+                                       approveDevices (on = ask on this PC before a new device can connect; default off)
   aerosync-host set-user <name> set the primary username/email (changes the device ID)
   aerosync-host add-user <name> also appear under another username (live, no restart)
   aerosync-host remove-user <name>  stop appearing under a username
@@ -691,7 +693,7 @@ switch (cmd) {
         autostart(true);
         stop();
         background();
-        console.log('Done. On any device, open the web client and type the username above, then click Approve on this PC the first time.');
+        console.log('Done. On any device, open the web client and type the username above to connect.');
         break;
     }
     case 'info': printInfo(ensureConfig(opts)); break;
@@ -716,13 +718,13 @@ switch (cmd) {
         if (v && !parseSignaling(v)) { console.log('Could not parse that signaling server.'); process.exit(1); }
         c.signaling = v; delete c.__new; saveConfig(c); console.log('Signaling saved.'); break; }
     case 'config': { const c = ensureConfig(opts); const k = pos[1]; let v = pos.slice(2).join(' ');
-        const allowed = ['name', 'fps', 'port', 'captureSource', 'browser', 'allowControl', 'forceRelay', 'show'];
+        const allowed = ['name', 'fps', 'port', 'captureSource', 'browser', 'allowControl', 'forceRelay', 'show', 'approveDevices'];
         if (!allowed.includes(k)) { console.log('Keys: ' + allowed.join(', ')); process.exit(1); }
         if (['fps', 'port'].includes(k)) v = parseInt(v, 10);
-        if (['allowControl', 'forceRelay', 'show'].includes(k)) v = /^(1|true|on|yes)$/i.test(v);
+        if (['allowControl', 'forceRelay', 'show', 'approveDevices'].includes(k)) v = /^(1|true|on|yes)$/i.test(v);
         c[k] = v; delete c.__new; saveConfig(c); console.log(`${k} = ${JSON.stringify(v)}`); break; }
     case 'no-key':
-    case 'new-key': console.log('Access Keys are no longer used - each new device is allowed once on this PC instead (see: aerosync-host devices).'); break;
+    case 'new-key': console.log('Access Keys are no longer used - the username alone connects. To ask before new devices: aerosync-host config approveDevices on'); break;
     case 'set-user': { const c = ensureConfig(opts); const nu = pos.slice(1).join(' ').trim(); const nid = aeroId(nu);
         if (!nid) { console.log('Usage: aerosync-host set-user <username-or-email>'); process.exit(1); }
         const extras = (Array.isArray(c.usernames) ? c.usernames : []).filter(u => aeroId(u) !== nid);

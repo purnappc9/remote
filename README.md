@@ -41,7 +41,7 @@ aerosync-host setup               # register + autostart + run hidden in backgro
 
 ### 2. Connect (from any device)
 
-Open **https://purnappc9.github.io/remote/** → **Join a Session** → type the username (`purna`) → **Connect**. The first time, click **Approve** on the host PC.
+Open **https://purnappc9.github.io/remote/** → **Join a Session** → type the username (`purna`) → **Connect**.
 
 That’s it on the same network. For a **different** network (mobile data, office ↔ home) you also need a relay — see below.
 
@@ -123,20 +123,28 @@ Then connect to any of them by typing its name (or bookmark a one‑tap link per
 | `aerosync-host devices` | list the devices allowed to connect |
 | `aerosync-host approve` | allow the waiting device (same as clicking Approve) |
 | `aerosync-host forget <n\|all>` | remove an allowed device |
-| `aerosync-host config <key> <value>` | `name`, `fps`, `port`, `captureSource`, `browser`, `allowControl`, `forceRelay` |
+| `aerosync-host config <key> <value>` | `name`, `fps`, `port`, `captureSource`, `browser`, `allowControl`, `forceRelay`, `approveDevices` |
 
 Options: `--user "<name>"`, `--name "<device name>"`, `--port <n>`, `--show` (show the capture window for debugging).
 
 ---
 
-## Security: approve each device once
+## Security
 
-- The first time a browser connects, the host PC shows a notification with **Approve / Deny** and the device's type, such as "Chrome on Android". Approve only if you are the one connecting. After that, the device connects without asking.
-- Each browser holds its own private key, which never leaves it. The host checks a signed challenge every time, so knowing the username is not enough to connect.
-- Clearing the browser's site data, or using another browser or a private window, counts as a new device.
+**By default, anyone who knows or guesses the username can see and control that PC while the host is running.** Pick a username that is hard to guess.
+
+To be asked before a new device can connect, turn on approval on that PC (off by default):
+
+```bash
+aerosync-host config approveDevices on
+aerosync-host stop
+aerosync-host bg
+```
+
+- The first time a browser connects, the PC shows a notification with **Approve / Deny**. An approved device then connects without asking.
+- Each browser is recognised by a private key that never leaves it. Clearing site data, or using another browser or a private window, counts as a new device.
 - No reply within 2 minutes counts as no. Three refusals in a row pause new requests for 10 minutes.
-- `aerosync-host devices` lists allowed devices and `aerosync-host forget <n>` removes one, including a live session.
-- This covers the `aerosync-host` CLI (1.1.4 and newer). Sharing from the web page's own host mode does not ask for approval.
+- `aerosync-host devices` lists approved devices and `aerosync-host forget <n>` removes one.
 
 ---
 
@@ -146,7 +154,7 @@ Nothing lives on a server account. Everything is a local file or browser storage
 
 | What | Where |
 |---|---|
-| Host identity + relay settings (UID, id, username, TURN/signaling, fps, port) | **`~/.aerosync/host.json`** on each host PC (plus `devices.json` for allowed devices, `host.log`, `host.pid`) |
+| Host identity + relay settings (UID, id, username, TURN/signaling, fps, port) | **`~/.aerosync/host.json`** on each host PC (plus `devices.json` for approved devices, `host.log`, `host.pid`) |
 | Client settings (saved relay, TURN, saved devices, auto‑connect) | the **browser’s localStorage** on the connecting device |
 | Relay config (TURN credentials, certs) | **`/etc/aerosync/`** on the relay VM |
 | Who’s online right now | only in the signaling server’s **memory** (transient) |
