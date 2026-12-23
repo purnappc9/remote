@@ -26,11 +26,30 @@
         <div class="glass-panel">
             <button class="back-btn" id="client-back-btn">← Back</button>
             <h1>Connect to Remote Host</h1>
-            <p>Type a username or email to pick a system — or a code/ID to connect directly</p>
-            <div class="input-group">
+            <p>Log in to see your systems — or connect by username/code below.</p>
+            <div id="account-box" style="text-align:left; margin-bottom:14px;">
+                <div id="account-login">
+                    <input type="text" id="login-username" placeholder="Account username" autocomplete="username" style="width:100%;box-sizing:border-box;margin-bottom:8px;">
+                    <input type="password" id="login-password" placeholder="Password" autocomplete="current-password" style="width:100%;box-sizing:border-box;margin-bottom:8px;">
+                    <button id="login-btn" class="menu-btn menu-btn-primary" style="width:100%;">Log in</button>
+                    <div id="change-pw-box" class="hidden" style="margin-top:8px;">
+                        <input type="password" id="new-password" placeholder="New password (min 8 chars)" autocomplete="new-password" style="width:100%;box-sizing:border-box;margin-bottom:8px;">
+                        <button id="change-pw-btn" class="menu-btn menu-btn-primary" style="width:100%;">Set new password</button>
+                    </div>
+                    <div id="login-status" style="font-size:0.78rem;color:#8b949e;margin-top:6px;min-height:1em;"></div>
+                </div>
+                <div id="account-systems-wrap" class="hidden">
+                    <div style="font-size:0.8rem;color:#8b949e;margin-bottom:6px;">My systems <span id="account-logout" style="float:right;color:#58a6ff;cursor:pointer;">log out</span><span id="account-refresh" style="float:right;color:#58a6ff;cursor:pointer;margin-right:12px;">&#8635; refresh</span></div>
+                    <div id="account-systems"></div>
+                </div>
+            </div>
+            <details style="margin-bottom:12px; text-align:left; font-size:0.8rem; color:#8b949e;">
+                <summary style="cursor:pointer; color:#58a6ff;">Connect by username or code (systems without login)</summary>
+            <div class="input-group" style="margin-top:10px;">
                 <input type="text" id="host-id-input" placeholder="username, email, or code">
                 <button id="connect-btn">Connect</button>
             </div>
+            </details>
             <div id="systems-wrap" class="hidden" style="margin-top:14px; text-align:left;">
                 <div style="font-size:0.8rem; color:#8b949e; margin-bottom:6px;">Your systems <span id="systems-refresh" style="float:right; color:#58a6ff; cursor:pointer;">↻ refresh</span></div>
                 <div id="systems-list"></div>

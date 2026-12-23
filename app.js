@@ -146,19 +146,107 @@ function renderSystems(devices, key) {
             if (saveDeviceCheck.checked) saveDevice(d.id, key, d.name);
             lsSet(LS_LAST, d.id);
             hostIdInput.value = d.name;
-            connectToHost(d.id, key, !d.online); // offline => keep auto-retrying until it comes online
+            pendingLoginToken = ''; connectToHost(d.id, key, !d.online); // offline => keep auto-retrying until it comes online
         });
         systemsList.appendChild(row);
     });
     systemsWrap.classList.remove('hidden');
 }
+
+// ---- account login (portal auth) ----
+function authBase() { if (typeof window !== 'undefined' && window.__AEROSYNC_AUTH_BASE) return window.__AEROSYNC_AUTH_BASE; const b = rosterBase(); return b ? b + '/auth' : null; }
+let authToken = null, authUser = null, pendingLoginToken = '';
+try { authToken = sessionStorage.getItem('aerosync_auth_tok'); authUser = sessionStorage.getItem('aerosync_auth_user'); } catch (e) {}
+function setAuth(tok, user) {
+    authToken = tok; authUser = user;
+    try { if (tok) { sessionStorage.setItem('aerosync_auth_tok', tok); sessionStorage.setItem('aerosync_auth_user', user); } else { sessionStorage.removeItem('aerosync_auth_tok'); sessionStorage.removeItem('aerosync_auth_user'); } } catch (e) {}
+}
+async function authFetch(path, opts) {
+    const base = authBase(); if (!base) throw new Error('no relay');
+    opts = opts || {}; opts.headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers || {});
+    if (authToken) opts.headers['Authorization'] = 'Bearer ' + authToken;
+    const r = await fetch(base + path, opts);
+    let j = {}; try { j = await r.json(); } catch (e) {}
+    return { ok: r.ok, status: r.status, body: j };
+}
+const el = id => document.getElementById(id);
+function loginStatus(msg, color) { const s = el('login-status'); if (s) { s.textContent = msg || ''; s.style.color = color || '#8b949e'; } }
+async function doLogin() {
+    const u = (el('login-username').value || '').trim(), p = el('login-password').value || '';
+    if (!u || !p) { loginStatus('Enter username and password', '#f85149'); return; }
+    loginStatus('Signing in...', '#58a6ff');
+    let r; try { r = await authFetch('/login', { method: 'POST', body: JSON.stringify({ username: u, password: p }) }); } catch (e) { loginStatus('Cannot reach the server', '#f85149'); return; }
+    if (!r.ok) { loginStatus(r.body.error || 'Login failed', '#f85149'); return; }
+    setAuth(r.body.token, r.body.username);
+    el('login-password').value = '';
+    if (r.body.mustChange) { el('change-pw-box').classList.remove('hidden'); loginStatus('First login: set a new password to continue.', '#e3b341'); el('new-password').focus(); return; }
+    showAccount();
+}
+async function doChangePw() {
+    const np = el('new-password').value || '';
+    if (np.length < 8) { loginStatus('Password must be at least 8 characters', '#f85149'); return; }
+    loginStatus('Saving...', '#58a6ff');
+    const r = await authFetch('/password', { method: 'POST', body: JSON.stringify({ newPassword: np }) });
+    if (!r.ok) { loginStatus(r.body.error || 'Could not set password', '#f85149'); return; }
+    el('change-pw-box').classList.add('hidden'); el('new-password').value = '';
+    showAccount();
+}
+function logoutAccount() {
+    setAuth(null, null);
+    const w = el('account-systems-wrap'), lg = el('account-login');
+    if (w) w.classList.add('hidden'); if (lg) lg.classList.remove('hidden');
+    const cp = el('change-pw-box'); if (cp) cp.classList.add('hidden');
+    loginStatus('');
+}
+async function showAccount() {
+    loginStatus('Loading your systems...', '#58a6ff');
+    let r; try { r = await authFetch('/systems'); } catch (e) { loginStatus('Cannot reach the server', '#f85149'); return; }
+    if (r.status === 401) { logoutAccount(); loginStatus('Session expired - log in again', '#e3b341'); return; }
+    if (r.status === 403 && r.body.mustChange) { el('change-pw-box').classList.remove('hidden'); loginStatus('Set a new password to continue.', '#e3b341'); return; }
+    if (!r.ok) { loginStatus(r.body.error || 'Could not load systems', '#f85149'); return; }
+    loginStatus('');
+    el('account-login').classList.add('hidden');
+    el('account-systems-wrap').classList.remove('hidden');
+    renderAccountSystems(r.body.devices || []);
+}
+function renderAccountSystems(devices) {
+    const list = el('account-systems'); if (!list) return;
+    list.innerHTML = '';
+    if (!devices.length) { list.innerHTML = '<div style="font-size:0.8rem;color:#8b949e;">No systems on your account yet.</div>'; return; }
+    devices.forEach(d => {
+        const row = document.createElement('div');
+        row.style.cssText = 'display:flex;align-items:center;gap:10px;padding:9px 10px;border:1px solid #30363d;border-radius:8px;margin-bottom:6px;cursor:pointer;background:rgba(255,255,255,0.03);';
+        row.innerHTML = '<span style="width:10px;height:10px;border-radius:50%;flex:0 0 auto;background:' + (d.online ? '#3fb950' : '#6e7681') + ';"></span>'
+            + '<div style="flex:1;min-width:0;"><div style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + escHtml(d.name) + '</div>'
+            + '<div style="font-size:0.72rem;color:' + (d.online ? '#3fb950' : '#8b949e') + ';">' + (d.online ? 'online' : ('offline' + (d.lastSeen ? ' \u00b7 ' + agoText(d.lastSeen) : ''))) + '</div></div>'
+            + '<span style="font-size:0.8rem;color:#58a6ff;flex:0 0 auto;">' + (d.online ? 'Connect \u203a' : 'Wake \u203a') + '</span>';
+        row.addEventListener('click', () => accountConnect(d));
+        list.appendChild(row);
+    });
+}
+async function accountConnect(d) {
+    clientStatusText.textContent = 'Getting access for ' + d.name + '...'; clientStatusMsg.style.color = '#58a6ff';
+    let r; try { r = await authFetch('/connect-token?host=' + encodeURIComponent(d.id)); } catch (e) { clientStatusText.textContent = 'Cannot reach the server'; clientStatusMsg.style.color = '#f85149'; return; }
+    if (r.status === 401) { logoutAccount(); clientStatusText.textContent = 'Please log in again'; clientStatusMsg.style.color = '#e3b341'; return; }
+    if (!r.ok) { clientStatusText.textContent = r.body.error || 'Could not get access'; clientStatusMsg.style.color = '#f85149'; return; }
+    pendingLoginToken = r.body.token;
+    hostIdInput.value = d.name;
+    connectToHost(d.id, '', !d.online);
+}
+if (el('login-btn')) el('login-btn').addEventListener('click', doLogin);
+if (el('login-password')) el('login-password').addEventListener('keydown', e => { if (e.key === 'Enter') doLogin(); });
+if (el('change-pw-btn')) el('change-pw-btn').addEventListener('click', doChangePw);
+if (el('new-password')) el('new-password').addEventListener('keydown', e => { if (e.key === 'Enter') doChangePw(); });
+if (el('account-logout')) el('account-logout').addEventListener('click', logoutAccount);
+if (el('account-refresh')) el('account-refresh').addEventListener('click', showAccount);
+
 let lastResolve = { typed: '', key: '' };
 // autoIfSingle: only the one-tap (?go=1) link connects straight to a lone online system.
 // The normal flow always shows the list and waits for the user to pick.
 async function resolveSystems(typed, key, autoIfSingle = false) {
     const slug = userSlugOf(typed);
     if (!slug) { clientStatusText.textContent = 'Please enter a username or email'; clientStatusMsg.style.color = '#f85149'; return; }
-    lastResolve = { typed, key };
+    pendingLoginToken = ''; lastResolve = { typed, key };
     clientStatusText.textContent = 'Looking up systems for "' + typed + '"...'; clientStatusMsg.style.color = '#58a6ff';
     let devices = null;
     try { devices = await findSystems(slug); } catch (e) { devices = null; }
@@ -315,7 +403,8 @@ const AUTH_MESSAGES = {
     denied: 'The host PC denied this device.',
     timeout: 'Nobody clicked Approve on the host PC in time. Connect again to retry.',
     busy: 'The host PC is not taking new device requests right now. Wait a little and retry.',
-    update: 'This page is out of date. Refresh it and connect again.'
+    update: 'This page is out of date. Refresh it and connect again.',
+    login: 'This system requires login. Log in above and connect from "My systems".'
 };
 let idRetries = 0, authFails = 0, authLockedUntil = 0, pendingClientId = null, pendingConn = null;
 let keepClientStatus = false;
@@ -333,6 +422,7 @@ function showOverlay(overlay) {
 btnRoleClient.addEventListener('click', () => {
     currentMode = 'client';
     showOverlay(clientConnectionOverlay);
+    if (authToken) showAccount();
     initPeer();
 });
 
@@ -458,7 +548,7 @@ function initPeer(customId = null, isRetry = false) {
                 connectToHost(relaySearch.id, relaySearch.key, relaySearch.isAuto, true);
             } else if (pendingAutoDevice) {
                 const d = pendingAutoDevice; pendingAutoDevice = null;
-                connectToHost(d.id, d.key, true);
+                pendingLoginToken = ''; connectToHost(d.id, d.key, true);
             }
         } else if (currentMode === 'host') {
             webHostIdDisplay.textContent = id;
@@ -711,7 +801,7 @@ function connectToHost(hostId, key, isAuto = false, isRelayHop = false) {
             let pubKey; // hosts before 1.1.4 ignore it
             try { pubKey = (await getDeviceKey()).pub; } catch (e) { diag('device key unavailable: ' + e.message); }
             if (conn.open) {
-                conn.send({ type: 'system', action: 'request-stream', clientId: peer.id, key: key || '', pubKey, deviceName: describeDevice() });
+                conn.send({ type: 'system', action: 'request-stream', clientId: peer.id, key: key || '', pubKey, deviceName: describeDevice(), loginToken: pendingLoginToken });
             }
         }, 500);
     });
@@ -800,7 +890,7 @@ function renderSavedDevices() {
         go.textContent = 'Connect';
         go.className = 'menu-btn';
         go.style.cssText = 'width:auto; padding:4px 10px;';
-        go.addEventListener('click', () => { lsSet(LS_LAST, dev.id); connectToHost(dev.id, dev.key, false); });
+        go.addEventListener('click', () => { pendingLoginToken = ''; lsSet(LS_LAST, dev.id); connectToHost(dev.id, dev.key, false); });
         const del = document.createElement('button');
         del.textContent = '\u2715';
         del.title = 'Remove';

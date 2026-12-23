@@ -30,6 +30,20 @@
         const ok = await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, unhex(sigHex), new TextEncoder().encode(message));
         return ok ? hex(await crypto.subtle.digest('SHA-256', raw)) : null;
     }
+    // ---- login gate (opt-in): the viewer must present a connect-token the relay signed for this host ----
+    function b64urlBytes(s) { s = String(s).replace(/-/g, '+').replace(/_/g, '/'); const bin = atob(s); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u; }
+    async function verifyLogin(token, expectedHost) {
+        try {
+            const [payloadB64, sigB64] = String(token || '').split('.');
+            if (!payloadB64 || !sigB64 || !cfg.authPubKey) return false;
+            const der = Uint8Array.from(atob(cfg.authPubKey), c => c.charCodeAt(0));
+            const key = await crypto.subtle.importKey('spki', der, { name: 'Ed25519' }, false, ['verify']);
+            const ok = await crypto.subtle.verify({ name: 'Ed25519' }, key, b64urlBytes(sigB64), new TextEncoder().encode(payloadB64));
+            if (!ok) return false;
+            const claim = JSON.parse(new TextDecoder().decode(b64urlBytes(payloadB64)));
+            return !!claim && claim.h === expectedHost && claim.exp > Date.now() / 1000;  // right host, not expired
+        } catch (e) { log('login check error: ' + e.message); return false; }
+    }
     function askNode(fp, name, cb) {
         if (!ws || ws.readyState !== 1) return cb({ ok: false, reason: 'busy' });
         const rid = ++nextRid;
@@ -168,6 +182,16 @@
             }
         });
 
+        // Admit a viewer once any required login check has passed: stream directly, or (if approveDevices is on) run the device-approval challenge.
+        function admit(conn, data) {
+            if (!cfg.approveDevices) { conn.__authed = true; authedConns.add(conn); startStream(conn); return; }
+            if (conn.__authed || conn.__pub) return;
+            if (typeof data.pubKey !== 'string') { log('refused a web client without a device key'); return refuse(conn, 'update'); }
+            conn.__pub = data.pubKey;
+            conn.__name = String(data.deviceName || '');
+            conn.__nonce = hex(crypto.getRandomValues(new Uint8Array(32)));
+            try { conn.send({ type: 'system', action: 'challenge', nonce: conn.__nonce }); } catch (e) {}
+        }
         function startStream(conn) {
             if (!captureLive()) { // never hand out a dead picture; start when the screen is back
                 log('client waiting for the screen');
@@ -189,15 +213,14 @@
             conn.on('data', data => {
                 if (!data) return;
                 if (data.type === 'system' && data.action === 'request-stream') {
-                    // Default: the username alone connects, no prompt. Approval is opt-in (config approveDevices on).
-                    if (!cfg.approveDevices) { conn.__authed = true; authedConns.add(conn); startStream(conn); return; }
-                    // Step 1: challenge. The device key must sign this nonce, so nothing sent here can be replayed.
-                    if (conn.__authed || conn.__pub) return;
-                    if (typeof data.pubKey !== 'string') { log('refused a web client without a device key'); return refuse(conn, 'update'); }
-                    conn.__pub = data.pubKey;
-                    conn.__name = String(data.deviceName || '');
-                    conn.__nonce = hex(crypto.getRandomValues(new Uint8Array(32)));
-                    try { conn.send({ type: 'system', action: 'challenge', nonce: conn.__nonce }); } catch (e) {}
+                    if (cfg.requireLogin && !conn.__loginOk) {
+                        verifyLogin(data.loginToken, p.id).then(ok => {
+                            if (!ok) { log('refused a connection without a valid login'); return refuse(conn, 'login'); }
+                            conn.__loginOk = true; admit(conn, data);
+                        });
+                        return;
+                    }
+                    admit(conn, data);
                     return;
                 }
                 if (data.type === 'system' && data.action === 'challenge-response') {

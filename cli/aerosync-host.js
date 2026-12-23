@@ -184,6 +184,18 @@ function checkUpdate(cfg) {
         req.on('error', () => {}); req.on('timeout', () => req.destroy());
     } catch (e) {}
 }
+let authPubKey = null;
+function fetchAuthPubKey() {
+    try {
+        const base = process.env.AEROSYNC_AUTH_BASE || ('https://' + RELAY_HOST + '/auth');
+        const mod = base.startsWith('http://') ? require('http') : https;
+        const req = mod.get(base + '/pubkey', { timeout: 10000 }, r => {
+            let d = ''; r.on('data', c => d += c);
+            r.on('end', () => { try { const k = JSON.parse(d).key; if (k) authPubKey = k; } catch (e) {} });
+        });
+        req.on('error', () => {}); req.on('timeout', () => req.destroy());
+    } catch (e) {}
+}
 function startAutoUpdate(cfg) {
     checkUpdate(cfg);
     const t = setInterval(() => checkUpdate(loadConfig() || cfg), 6 * 3600 * 1000);
@@ -524,6 +536,7 @@ function start(opts) {
     log(`device uid ${cfg.uid} | id ${deviceId(cfg)}${cfg.username ? ' | user ' + cfg.username : ''}`);
     startRoster(cfg);
     startAutoUpdate(cfg);
+    if (cfg.requireLogin) { fetchAuthPubKey(); const pk = setInterval(fetchAuthPubKey, 3600000); if (pk.unref) pk.unref(); }
 
     const pageToken = crypto.randomBytes(16).toString('hex');
     const port = opts.port || cfg.port || 47811;
@@ -551,7 +564,8 @@ function start(opts) {
             const sigs = [parseSignaling(cfg.signaling), DEFAULT_SIGNALING].filter(Boolean);
             res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
             return res.end(JSON.stringify({ id: deviceId(cfg), key: '', fps: cfg.fps, allowControl: cfg.allowControl !== false, approveDevices: cfg.approveDevices === true,
-                forceRelay: !!cfg.forceRelay, signaling: sigs, iceServers: parseIceServers(cfg.turn).concat(DEFAULT_ICE) }));
+                forceRelay: !!cfg.forceRelay, requireLogin: cfg.requireLogin === true, authPubKey,
+                signaling: sigs, iceServers: parseIceServers(cfg.turn).concat(DEFAULT_ICE) }));
         }
         res.writeHead(404); res.end();
     });
@@ -864,6 +878,7 @@ function help() {
   aerosync-host use-server <code>  use your own Oracle relay (see server/setup-oracle.sh)
   aerosync-host config <key> <value>   name, fps, port, captureSource, browser, allowControl, forceRelay, autoUpdate,
                                        localPriority (off = don't pause remote control while someone uses this PC)
+                                       requireLogin (on = only people logged in to the portal can connect)
                                        approveDevices (on = ask on this PC before a new device can connect; default off)
   aerosync-host set-user <name> set the primary username/email (changes the device ID)
   aerosync-host add-user <name> also appear under another username (live, no restart)
@@ -935,10 +950,10 @@ switch (cmd) {
         if (v && !parseSignaling(v)) { console.log('Could not parse that signaling server.'); process.exit(1); }
         c.signaling = v; delete c.__new; saveConfig(c); console.log('Signaling saved.'); break; }
     case 'config': { const c = ensureConfig(opts); const k = pos[1]; let v = pos.slice(2).join(' ');
-        const allowed = ['name', 'fps', 'port', 'captureSource', 'browser', 'allowControl', 'forceRelay', 'show', 'approveDevices', 'localPriority'];
+        const allowed = ['name', 'fps', 'port', 'captureSource', 'browser', 'allowControl', 'forceRelay', 'show', 'approveDevices', 'localPriority', 'requireLogin'];
         if (!allowed.includes(k)) { console.log('Keys: ' + allowed.join(', ')); process.exit(1); }
         if (['fps', 'port'].includes(k)) v = parseInt(v, 10);
-        if (['allowControl', 'forceRelay', 'show', 'approveDevices', 'localPriority'].includes(k)) v = /^(1|true|on|yes)$/i.test(v);
+        if (['allowControl', 'forceRelay', 'show', 'approveDevices', 'localPriority', 'requireLogin'].includes(k)) v = /^(1|true|on|yes)$/i.test(v);
         c[k] = v; delete c.__new; saveConfig(c); console.log(`${k} = ${JSON.stringify(v)}`); break; }
     case 'no-key':
     case 'new-key': console.log('Access Keys are no longer used - the username alone connects. To ask before new devices: aerosync-host config approveDevices on'); break;
