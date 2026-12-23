@@ -591,6 +591,22 @@ function start(opts) {
         ws.on('close', () => { clearInterval(ping); clearInterval(sync); });
     });
 
+    // Launch the capture browser DE-ELEVATED so Chromium will run (it refuses to capture while elevated).
+    // Borrows the shell's token via cli/launch-medium.ps1. Returns the new browser pid, or 0 on failure.
+    function launchMedium(exe, args) {
+        const quote = a => /[\s"]/.test(a) ? '"' + a.replace(/"/g, '\\"') + '"' : a;
+        const cmd = '"' + exe + '" ' + args.map(quote).join(' ');
+        const b64 = Buffer.from(exe + '||' + cmd, 'utf8').toString('base64');
+        const launcher = path.join(__dirname, 'launch-medium.ps1');
+        const r = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', launcher, '-B64', b64], { encoding: 'utf8', windowsHide: true, timeout: 30000 });
+        const out = String((r.stdout || '') + (r.stderr || ''));
+        const m = out.match(/PID=(\d+)/);
+        if (m) return parseInt(m[1], 10);
+        const e = out.match(/ERR=(\S.*)/);
+        log('could not start capture browser at normal rights: ' + (e ? e[1].trim() : 'unknown'));
+        return 0;
+    }
+
     function launchBrowser() {
         if (stopping) return;
         const exe = findBrowser(cfg);
@@ -607,16 +623,28 @@ function start(opts) {
         if (!cfg.show) args.push('--window-position=-32000,-32000', '--window-size=320,200');
         log(`starting capture browser: ${path.basename(exe)}`);
         const began = Date.now();
-        browser = spawn(exe, args, { stdio: 'ignore', windowsHide: !cfg.show });
         lastBridge = Date.now();
-        browser.on('exit', code => {
-            browser = null;
+        const onGone = () => {
             if (stopping) return;
-            log(`capture browser exited (${code}), restarting in 3s`);
-            // Exiting at once means a leftover browser took over our window; close it or windows would pile up.
+            browser = null;
+            log('capture browser exited, restarting in 3s');
             if (Date.now() - began < 10000) killLeftovers({ browsersOnly: true });
             setTimeout(launchBrowser, 3000);
-        });
+        };
+        if (isElevated()) {
+            const pid = launchMedium(exe, args);           // normal-rights browser, tracked by pid (not a child of this process)
+            if (!pid) { if (!stopping) setTimeout(launchBrowser, 3000); return; }
+            browser = { pid, kill: () => { try { killTree(pid); } catch (e) {} } };
+            const watch = setInterval(() => {
+                if (stopping || !browser || browser.pid !== pid) { clearInterval(watch); return; }
+                let alive = false; try { process.kill(pid, 0); alive = true; } catch (e) { alive = e.code === 'EPERM'; }
+                if (!alive) { clearInterval(watch); onGone(); }
+            }, 3000);
+            if (watch.unref) watch.unref();
+            return;
+        }
+        browser = spawn(exe, args, { stdio: 'ignore', windowsHide: !cfg.show });
+        browser.on('exit', () => onGone());
     }
 
     // Watchdog: if the page stops talking for 90s, restart the browser.
