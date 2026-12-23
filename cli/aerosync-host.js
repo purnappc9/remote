@@ -23,6 +23,7 @@ const HOME = path.join(os.homedir(), '.aerosync');
 const CONFIG = path.join(HOME, 'host.json');
 const LOGFILE = path.join(HOME, 'host.log');
 const PIDFILE = path.join(HOME, 'host.pid');
+const HEARTBEAT = path.join(HOME, 'host.alive'); // touched while running, so status works even for an elevated host a normal shell can't inspect
 const ROOT = path.join(__dirname, '..');
 const WEB_CLIENT = 'https://purnappc9.github.io/remote/';
 // AeroSync's own Oracle relay is the default (works across networks out of the box); public PeerJS is a fallback.
@@ -492,10 +493,16 @@ function killLeftovers({ browsersOnly = false, keep = 0 } = {}) {
 function livePid() {
     let pid; try { pid = parseInt(fs.readFileSync(PIDFILE, 'utf8'), 10); } catch (e) { return 0; }
     if (!pid) return 0;
-    try { process.kill(pid, 0); } catch (e) { return 0; }
-    // After a restart Windows may give the old number to another program, so check that it's really us.
+    let exists = false;
+    try { process.kill(pid, 0); exists = true; } catch (e) { exists = e.code === 'EPERM'; } // EPERM = it exists but is higher-privilege than us
+    if (!exists) return 0;
+    // Confirm it's really our host, not a recycled pid. Normal host: its command line matches. Elevated host:
+    // a normal shell can't read that command line, so fall back to a fresh heartbeat file.
     const own = ownProcesses();
-    return !own || own.hosts.some(h => h.pid === pid) ? pid : 0;
+    if (own && own.hosts.some(h => h.pid === pid)) return pid;
+    let fresh = false; try { fresh = Date.now() - parseInt(fs.readFileSync(HEARTBEAT, 'utf8'), 10) < 30000; } catch (e) {}
+    if (fresh) return pid;
+    return own ? 0 : pid; // WMI worked and nothing matched -> stale; WMI failed -> trust the pid
 }
 
 function start(opts) {
@@ -511,6 +518,9 @@ function start(opts) {
     if (opts.show !== undefined) cfg.show = opts.show;
     printInfo(cfg);
     fs.writeFileSync(PIDFILE, String(process.pid));
+    const touch = () => { try { fs.writeFileSync(HEARTBEAT, String(Date.now())); } catch (e) {} };
+    touch();
+    const heartbeat = setInterval(touch, 10000); if (heartbeat.unref) heartbeat.unref();
     log(`device uid ${cfg.uid} | id ${deviceId(cfg)}${cfg.username ? ' | user ' + cfg.username : ''}`);
     startRoster(cfg);
     startAutoUpdate(cfg);
@@ -585,7 +595,7 @@ function start(opts) {
         if (stopping) return;
         const exe = findBrowser(cfg);
         if (!exe) { log('ERROR: Edge or Chrome not found. Install one, or: aerosync-host config browser "C:\\path\\to\\msedge.exe"'); process.exit(1); }
-        const profile = path.join(HOME, 'browser-profile');
+        const profile = path.join(HOME, isElevated() ? 'browser-profile-elevated' : 'browser-profile');
         const args = [
             `--app=${origin}/?t=${pageToken}`, `--user-data-dir=${profile}`,
             '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--disable-sync',
@@ -644,6 +654,7 @@ function autostart(on) {
     if (process.platform !== 'win32') { console.log('autostart is Windows-only for now. On Linux/macOS add "aerosync-host" to your login items.'); return; }
     const f = startupFile();
     if (!on) { try { fs.unlinkSync(f); } catch (e) {} console.log('Autostart removed.'); return; }
+    if (taskExists()) { console.log('This PC already starts AeroSync as administrator at sign-in (elevated mode). Leaving that in place; to change it: aerosync-host unelevate'); return; }
     const cmd = PKG ? `""${process.execPath}"" start` : `""${process.execPath}"" ""${__filename}"" start`;
     fs.writeFileSync(f, `CreateObject("WScript.Shell").Run "${cmd}", 0, False\r\n`);
     console.log('Autostart on: the host starts hidden every time you sign in to Windows.');
@@ -653,14 +664,21 @@ function background() {
     const live = livePid();
     if (live) { console.log(`AeroSync host already running (pid ${live}). Use "aerosync-host status" or "aerosync-host stop".`); return; }
     const opts = { detached: true, stdio: 'ignore', windowsHide: true };
-    if (process.platform === 'win32' && fs.existsSync(startupFile())) spawn('wscript.exe', [startupFile()], opts).unref();
+    if (process.platform === 'win32' && taskExists()) spawnSync('schtasks', ['/Run', '/TN', TASK_NAME], { windowsHide: true });
+    else if (process.platform === 'win32' && fs.existsSync(startupFile())) spawn('wscript.exe', [startupFile()], opts).unref();
     else spawn(process.execPath, selfArgs('start'), opts).unref();
     console.log('Host started in the background. Log: ' + LOGFILE);
 }
 function stop() {
-    let pid; try { pid = parseInt(fs.readFileSync(PIDFILE, 'utf8'), 10); } catch (e) {}
-    pid = pid && livePid(); // never kill an unrelated program that now has this number
+    const pid = livePid();
     if (!pid) { console.log(killLeftovers() ? 'Host stopped.' : 'No running host found.'); try { fs.unlinkSync(PIDFILE); } catch (e) {} return; }
+    // The host runs as administrator (elevated mode): a normal shell can't kill it, so ask for admin once.
+    if (process.platform === 'win32' && !isElevated() && taskExists()) {
+        console.log('This host runs as administrator; a permission prompt will appear to stop it.');
+        const r = runAdminStep('stop', () => { killAllHosts(); try { fs.unlinkSync(PIDFILE); } catch (e) {} });
+        if (r && r.startsWith('ok')) console.log('Host stopped.');
+        return;
+    }
     let finished = false; // rosterPost's callback and the 3s fallback can both fire - only act once
     const done = () => {
         if (finished) return;
@@ -675,7 +693,7 @@ function stop() {
         // and deleting it would wrongly make a running host look "Not running".
         try {
             const current = parseInt(fs.readFileSync(PIDFILE, 'utf8'), 10);
-            if (current === pid) fs.unlinkSync(PIDFILE);
+            if (current === pid) { fs.unlinkSync(PIDFILE); try { fs.unlinkSync(HEARTBEAT); } catch (e) {} }
         } catch (e) {}
         process.exit(0);
     };
@@ -687,7 +705,116 @@ function stop() {
 function status() {
     const pid = livePid();
     console.log(pid ? `Running (pid ${pid})` : 'Not running');
+    if (process.platform === 'win32') console.log('Mode: ' + (taskExists() ? 'administrator (elevated autostart)' : 'standard'));
     try { const lines = fs.readFileSync(LOGFILE, 'utf8').trim().split('\n'); console.log(lines.slice(-12).join('\n')); } catch (e) {}
+}
+
+// ---------- run as admin (opt-in) ----------
+// "Elevated" mode lets AeroSync control apps that are themselves running as administrator
+// (a normal-rights program can't send clicks/keys into an admin window - Windows UIPI).
+// It does NOT show the Windows lock screen or UAC prompts yet - those live on a separate
+// "secure desktop" the capture browser cannot see; that needs the native-service rewrite.
+// How it works: a scheduled task runs the host at logon with highest privileges, so after
+// ONE approval at setup there are no more prompts. Reversible with: aerosync-host unelevate.
+const TASK_NAME = 'AeroSyncHost';
+function taskVbs() { return path.join(HOME, 'AeroSyncHost-task.vbs'); }
+function resultFile() { return path.join(HOME, 'elevate-result.txt'); }
+let _elev = null;
+function isElevated() {
+    if (_elev !== null) return _elev;
+    if (process.platform !== 'win32') return (_elev = false);
+    try { _elev = spawnSync('net', ['session'], { windowsHide: true, stdio: 'ignore' }).status === 0; }
+    catch (e) { _elev = false; }
+    return _elev;
+}
+function taskExists() {
+    if (process.platform !== 'win32') return false;
+    try { return spawnSync('schtasks', ['/Query', '/TN', TASK_NAME], { windowsHide: true, stdio: 'ignore' }).status === 0; }
+    catch (e) { return false; }
+}
+// Kill every AeroSync host + its capture browser on this PC except this process. Needs admin to
+// stop an elevated host, which is why stop/unelevate self-elevate.
+function killAllHosts() {
+    const own = ownProcesses();
+    if (!own) return;
+    own.hosts.filter(h => h.pid !== process.pid).forEach(p => killTree(p.pid));
+    own.browsers.forEach(p => killTree(p.pid));
+}
+// Relaunch this same command as administrator - triggers one Windows UAC prompt.
+function relaunchAsAdmin(subcommand) {
+    const inner = PKG ? `${subcommand} --do` : `""${__filename}"" ${subcommand} --do`;
+    // -Verb RunAs shows the UAC prompt. (No -WindowStyle Hidden: combining it with RunAs makes
+    // Start-Process fail. A brief console flash during this once-per-machine step is fine.)
+    const ps = `try { Start-Process -FilePath '${process.execPath}' -ArgumentList '${inner}' -Verb RunAs -ErrorAction Stop } catch { exit 1 }`;
+    // NOT windowsHide: a hidden-desktop process can't display the UAC consent dialog (it throws
+    // InvalidOperationException). A visible console briefly appears while Windows shows the prompt.
+    const r = spawnSync('powershell.exe', ['-NoProfile', '-WindowStyle', 'Minimized', '-Command', ps], { windowsHide: false, stdio: 'ignore' });
+    return r.status === 0;
+}
+function writeResult(s) { try { fs.writeFileSync(resultFile(), s); } catch (e) {} }
+
+function elevateApply() {
+    try {
+        // Launcher the scheduled task runs: start the host hidden, in elevated mode.
+        const cmd = PKG ? `""${process.execPath}"" start --elevated`
+                        : `""${process.execPath}"" ""${__filename}"" start --elevated`;
+        fs.writeFileSync(taskVbs(), `CreateObject("WScript.Shell").Run "${cmd}", 0, False\r\n`);
+        // Register-ScheduledTask avoids schtasks /TR quoting pain; structured args, no cmd parsing.
+        const reg = [
+            "$ErrorActionPreference='Stop'",
+            `$a=New-ScheduledTaskAction -Execute 'wscript.exe' -Argument '"${taskVbs()}"'`,
+            "$t=New-ScheduledTaskTrigger -AtLogOn -User \"$env:USERNAME\"",
+            "$p=New-ScheduledTaskPrincipal -UserId \"$env:USERDOMAIN\\$env:USERNAME\" -LogonType Interactive -RunLevel Highest",
+            "$s=New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew",
+            `Register-ScheduledTask -TaskName '${TASK_NAME}' -Action $a -Trigger $t -Principal $p -Settings $s -Force | Out-Null`
+        ].join('; ');
+        const r = spawnSync('powershell.exe', ['-NoProfile', '-Command', reg], { windowsHide: true, encoding: 'utf8' });
+        if (r.status !== 0) throw new Error('scheduled task not created: ' + ((r.stderr || '').trim().split('\n')[0] || 'unknown'));
+        try { fs.unlinkSync(startupFile()); } catch (e) {}   // drop the non-elevated autostart so it can't double-launch
+        killAllHosts();                                      // stop the current (maybe non-elevated) host
+        spawnSync('schtasks', ['/Run', '/TN', TASK_NAME], { windowsHide: true });  // start elevated now
+        writeResult('ok');
+    } catch (e) { writeResult('error: ' + e.message); }
+}
+function unelevateApply() {
+    try {
+        spawnSync('schtasks', ['/Delete', '/TN', TASK_NAME, '/F'], { windowsHide: true });
+        try { fs.unlinkSync(taskVbs()); } catch (e) {}
+        killAllHosts();
+        autostart(true);   // restore the normal logon autostart (prints to the elevated console, not ours)
+        writeResult('ok');
+    } catch (e) { writeResult('error: ' + e.message); }
+}
+// Run the admin step: if we already hold admin, do it directly (no prompt); otherwise relaunch elevated
+// and wait for the elevated copy to drop its result file.
+function runAdminStep(name, apply) {
+    if (process.platform !== 'win32') { console.log('Running as admin is Windows-only for now.'); return; }
+    if (isElevated()) { apply(); const r = (() => { try { return fs.readFileSync(resultFile(), 'utf8'); } catch (e) { return 'ok'; } })(); try { fs.unlinkSync(resultFile()); } catch (e) {} if (r.startsWith('error')) { console.log(name + ' failed: ' + r.slice(7)); process.exitCode = 1; } return r; }
+    try { fs.unlinkSync(resultFile()); } catch (e) {}
+    console.log('A Windows permission prompt will appear - click Yes to continue.');
+    if (!relaunchAsAdmin(name)) { console.log('Could not request administrator rights. Right-click PowerShell -> Run as administrator, then run: aerosync-host ' + name); process.exitCode = 1; return; }
+    const t0 = Date.now();
+    while (Date.now() - t0 < 120000) {
+        try { const r = fs.readFileSync(resultFile(), 'utf8'); fs.unlinkSync(resultFile()); return r; } catch (e) {}
+        spawnSync(process.platform === 'win32' ? 'cmd' : 'sleep', process.platform === 'win32' ? ['/c', 'timeout', '/t', '1', '/nobreak', '>nul'] : ['0.5'], { windowsHide: true });
+    }
+    console.log('Timed out waiting for the permission prompt. If you clicked Yes, check: aerosync-host status');
+    return 'timeout';
+}
+function elevate() {
+    const r = runAdminStep('elevate', elevateApply);
+    if (r && r.startsWith('ok')) {
+        console.log('Done. AeroSync now runs as administrator at every sign-in, so it can control apps that run as admin.');
+        console.log('Note: it still cannot show the Windows lock screen or UAC prompts - that is a separate, bigger change.');
+        console.log('To undo: aerosync-host unelevate');
+    }
+}
+function unelevate() {
+    const r = runAdminStep('unelevate', unelevateApply);
+    if (r && r.startsWith('ok')) {
+        background();  // bring the host back in normal (non-admin) mode now
+        console.log('Reverted to normal mode. AeroSync no longer runs as administrator.');
+    }
 }
 
 // ---------- CLI ----------
@@ -702,6 +829,8 @@ function help() {
   aerosync-host status          running? + last log lines
   aerosync-host update          update now to the latest version (auto-updates on its own too)
   aerosync-host autostart on|off
+  aerosync-host elevate         run as administrator at sign-in (one approval) - controls admin apps
+  aerosync-host unelevate       undo elevate; back to normal mode
   aerosync-host set-turn "<turn:user:pass@host:443?transport=tcp | JSON iceServers>"
   aerosync-host set-signaling "<host[:port][/path]>"
   aerosync-host use-server <code>  use your own Oracle relay (see server/setup-oracle.sh)
@@ -728,6 +857,8 @@ function parseArgs(argv) {
         else if (a === '--user') opts.user = argv[++i];
         else if (a === '--port') opts.port = parseInt(argv[++i], 10);
         else if (a === '--show') opts.show = true;
+        else if (a === '--elevated') opts.elevated = true;
+        else if (a === '--do') opts.do = true;
         else if (a === '--no-key') opts.noKey = true;
         else if (a === '-h' || a === '--help') pos.unshift('help');
         else if (a === '-v' || a === '--version') pos.unshift('version');
@@ -754,13 +885,15 @@ switch (cmd) {
     }
     case 'info': printInfo(ensureConfig(opts)); break;
     case 'bg': case 'background': ensureConfig(opts); background(); break;
-    case 'stop': stop(); break;
+    case 'stop': if (opts.do) { killAllHosts(); try { fs.unlinkSync(PIDFILE); } catch (e) {} writeResult('ok'); } else stop(); break;
     case 'status': status(); break;
     case 'update': forceUpdate(); break;
     case 'devices': listDevices(); break;
     case 'approve': approveWaiting(); break;
     case 'forget': forgetDevice(pos[1]); break;
     case 'autostart': autostart(pos[1] !== 'off'); break;
+    case 'elevate': if (opts.do) elevateApply(); else elevate(); break;
+    case 'unelevate': if (opts.do) unelevateApply(); else unelevate(); break;
     case 'set-turn': { const c = ensureConfig(opts); const v = pos.slice(1).join(' ');
         if (v && !parseIceServers(v).length) { console.log('Could not parse that TURN value.'); process.exit(1); }
         c.turn = v; delete c.__new; saveConfig(c); console.log(v ? `TURN saved (${parseIceServers(v).length} server(s)). Restart: aerosync-host stop && aerosync-host bg` : 'TURN cleared.'); break; }
