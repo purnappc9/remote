@@ -434,7 +434,7 @@ function initPeer(customId = null, isRetry = false) {
         if (!stillCurrent()) return;
         if (signalingRetries >= MAX_SIGNALING_RETRIES) return false;
         signalingRetries++;
-        signalingIndex++;
+        if (signalingRetries % 3 === 0) signalingIndex++; // a short drop is not a reason to leave the main relay
         const delay = Math.min(1000 * signalingRetries, 5000);
         const msg = `Signaling unreachable (${reason}). Retrying ${signalingRetries}/${MAX_SIGNALING_RETRIES}...`;
         if (currentMode === 'client') { clientStatusText.textContent = msg; clientStatusMsg.style.color = '#e3b341'; }
@@ -453,7 +453,10 @@ function initPeer(customId = null, isRetry = false) {
         if (currentMode === 'client') {
             clientStatusText.textContent = 'AeroSync Ready.';
             connectBtn.disabled = false;
-            if (pendingAutoDevice) {
+            if (relaySearch && relaySearch.pending) {
+                relaySearch.pending = false;
+                connectToHost(relaySearch.id, relaySearch.key, relaySearch.isAuto, true);
+            } else if (pendingAutoDevice) {
                 const d = pendingAutoDevice; pendingAutoDevice = null;
                 connectToHost(d.id, d.key, true);
             }
@@ -490,6 +493,20 @@ function initPeer(customId = null, isRetry = false) {
 
         // Client tried to reach a host that is not online / wrong ID.
         if (err.type === 'peer-unavailable') {
+            // The host may be on another relay (either side can be on the backup after a network drop), so look there too.
+            const relays = getSignalingList().length;
+            if (currentMode === 'client' && relaySearch && relaySearch.hops < relays) {
+                relaySearch.hops++;
+                relaySearch.pending = true;
+                // First go back to the main relay, then try the others.
+                const here = signalingIndex % relays;
+                signalingIndex = relaySearch.hops === 1 && here !== 0 ? 0 : (here + 1) % relays;
+                signalingRetries = 0;
+                clientStatusText.textContent = 'Looking for the host...';
+                clientStatusMsg.style.color = '#58a6ff';
+                setTimeout(() => { if (stillCurrent() && currentMode === 'client') initPeer(null, true); }, 100);
+                return;
+            }
             clientStatusText.textContent = 'Host ID not found. Check the ID and that the host is online.';
             clientStatusMsg.style.color = '#f85149';
             connectBtn.disabled = false;
@@ -643,8 +660,18 @@ function scheduleAutoRetry() {
     }, 8000);
 }
 
-function connectToHost(hostId, key, isAuto = false) {
+let relaySearch = null; // the host being looked for, and how many other relays were tried
+// Coming back to the page (phones drop the link in the background): return to the main relay with a fresh link.
+document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible' || currentMode !== 'client' || isConnected) return;
+    if (peer && peer.open && signalingIndex % getSignalingList().length === 0) return;
+    if (relaySearch && relaySearch.pending) return;
+    initPeer();
+});
+
+function connectToHost(hostId, key, isAuto = false, isRelayHop = false) {
     clearTimeout(autoRetryTimer);
+    if (!isRelayHop) relaySearch = { id: hostId, key, isAuto, hops: 0, pending: false };
     autoRetry = isAuto ? { id: hostId, key } : null;
     hostIdInput.value = hostId;
     hostKeyInput.value = key || '';

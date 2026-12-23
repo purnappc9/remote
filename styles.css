@@ -167,6 +167,7 @@ body::before {
 
 #host-id-input {
     flex: 1;
+    min-width: 0; /* let it shrink so Connect stays inside the box */
     background: rgba(13, 17, 23, 0.8);
     border: 1px solid rgba(255, 255, 255, 0.1);
     color: #ffffff;
@@ -184,6 +185,7 @@ body::before {
 }
 
 #connect-btn {
+    flex-shrink: 0;
     background: #238636;
     color: #fff;
     border: 1px solid rgba(240, 246, 252, 0.1);
@@ -541,6 +543,7 @@ video {
 
 /* Phones: keep Take control and Disconnect on screen */
 @media (max-width: 700px) {
+    .glass-panel { padding: 2rem 1.25rem; }
     .top-bar { padding: 0 8px; }
     #session-note { bottom: 90px; width: 90%; } /* clear of the round buttons */
     .top-bar .host-info, .top-bar #record-btn { display: none; }
