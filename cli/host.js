@@ -9,6 +9,8 @@
     const calls = new Set();
     const waitingAuth = new Map();  // rid -> callback(result) while the Node process decides
     const authedConns = new Set();  // approved, currently connected clients
+    const waitingForScreen = new Set(); // viewers that connected while the screen could not be captured
+    let captureFailed = false;
 
     function log(msg) {
         statusEl.textContent = msg;
@@ -85,16 +87,36 @@
                 monitorTypeSurfaces: 'include'
             });
             const s = stream.getVideoTracks()[0].getSettings();
+            captureFailed = false;
             log(`screen capture started ${s.width || '?'}x${s.height || '?'}`);
-            stream.getVideoTracks()[0].onended = () => {
+            const track = stream.getVideoTracks()[0];
+            track.onended = () => { // e.g. the PC was locked
                 log('screen capture ended, restarting');
-                setTimeout(() => startCapture().then(() => { calls.forEach(c => { try { c.close(); } catch (e) {} }); }), 1000);
+                notifyClients('capture-paused');
+                setTimeout(startCapture, 1000);
             };
+            // Connected viewers keep their connection; just give them the new picture.
+            calls.forEach(c => {
+                const sender = c.peerConnection && c.peerConnection.getSenders().find(x => x.track && x.track.kind === 'video');
+                (sender ? sender.replaceTrack(track) : Promise.reject()).catch(() => { try { c.close(); } catch (e) {} });
+            });
+            notifyClients('capture-resumed');
+            const queued = Array.from(waitingForScreen);
+            waitingForScreen.clear();
+            queued.forEach(start => start());
         } catch (e) {
-            log('screen capture failed: ' + e.name + ' ' + e.message);
-            status('capture-failed', { error: e.name });
-            setTimeout(startCapture, 5000);
+            // While the PC is locked this fails every time, so log it once, not on every try.
+            if (!captureFailed) {
+                log('screen capture failed: ' + e.name + ' ' + e.message + ' (normal while the PC is locked; retrying)');
+                status('capture-failed', { error: e.name });
+            }
+            captureFailed = true;
+            setTimeout(startCapture, 2000);
         }
+    }
+    const captureLive = () => !!stream && stream.getVideoTracks()[0].readyState === 'live';
+    function notifyClients(action) {
+        authedConns.forEach(c => { try { c.send({ type: 'system', action }); } catch (e) {} });
     }
 
     function startPeer() {
@@ -147,7 +169,12 @@
         });
 
         function startStream(conn) {
-            if (!stream) { try { conn.send({ type: 'system', action: 'waiting' }); } catch (e) {} return; }
+            if (!captureLive()) { // never hand out a dead picture; start when the screen is back
+                log('client waiting for the screen');
+                try { conn.send({ type: 'system', action: 'waiting', reason: 'no-screen' }); } catch (e) {}
+                waitingForScreen.add(() => { if (conn.open && conn.__authed && current()) startStream(conn); });
+                return;
+            }
             const call = p.call(conn.peer, stream);
             conn.__call = call;
             calls.add(call);

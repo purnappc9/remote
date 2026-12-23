@@ -171,7 +171,10 @@ function checkUpdate(cfg) {
                     if (latest && semverGt(latest, VERSION)) {
                         log('auto-update: ' + VERSION + ' -> ' + latest + ', installing...');
                         const res = spawnSync(npmCmd(), ['install', '-g', 'aerosync-host@' + latest], { stdio: 'ignore', timeout: 180000, shell: process.platform === 'win32' });
-                        if (res.status === 0) { log('auto-update installed ' + latest + ', restarting'); relaunch(); }
+                        // Restart only if this copy really changed; npm may install to another folder, and that would loop forever.
+                        let now = ''; try { now = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8')).version; } catch (e) {}
+                        if (res.status === 0 && now !== latest) log('auto-update: npm installed ' + latest + ' somewhere else; this copy is still ' + VERSION);
+                        else if (res.status === 0) { log('auto-update installed ' + latest + ', restarting'); relaunch(); }
                         else log('auto-update failed (will retry later)');
                     }
                 } catch (e) {}
@@ -312,7 +315,6 @@ function startInput(cfg, onEvent) {
         child.stdout.on('data', d => {
             const s = String(d);
             if (s.includes('ready')) { ready = true; log('remote control ready'); }
-            if (s.includes('session-unlock')) onEvent('session-unlock');
             if (s.includes('local-active')) onEvent('local-active');
         });
         child.stderr.on('data', d => log('input: ' + String(d).trim()));
@@ -522,11 +524,6 @@ function start(opts) {
     let lastBridge = 0, browser = null, stopping = false;
     const input = cfg.allowControl === false ? null : startInput(cfg, ev => {
         if (ev === 'local-active') wss.clients.forEach(c => { if (c.readyState === 1) c.send(JSON.stringify({ kind: 'control-paused' })); });
-        if (ev === 'session-unlock' && browser) {
-            // The capture browser can't see the lock screen and often doesn't resume cleanly after unlock.
-            log('host: session unlocked, restarting capture to recover the screen feed');
-            try { browser.kill(); } catch (e) {}
-        }
     });
 
     const server = http.createServer((req, res) => {

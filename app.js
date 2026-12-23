@@ -698,6 +698,11 @@ function connectToHost(hostId, key, isAuto = false) {
                 const sig = toHex(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, priv, msg));
                 if (conn.open) conn.send({ type: 'system', action: 'challenge-response', sig });
             } catch (e) { diag('could not sign challenge: ' + e.message); }
+        } else if (data.action === 'capture-paused') {
+            showSessionNote('That PC\'s screen is not available, probably because it is locked. The picture returns after someone unlocks it.', 3600000);
+        } else if (data.action === 'capture-resumed') {
+            showSessionNote('The picture is back.', 2500);
+            remoteVideo.play().catch(() => {});
         } else if (data.action === 'control-paused') {
             if (isControlEnabled) showSessionNote('Someone is using that PC. Your control is paused until they stop for 3 seconds.', 2500);
         } else if (data.action === 'approval-pending') {
@@ -710,7 +715,9 @@ function connectToHost(hostId, key, isAuto = false) {
             clientStatusMsg.style.color = '#f85149';
             connectBtn.disabled = false;
         } else if (data.action === 'waiting') {
-            clientStatusText.textContent = 'Host is online - waiting for the host to click Start Sharing...';
+            clientStatusText.textContent = data.reason === 'no-screen'
+                ? 'Connected, but that PC\'s screen is not available, probably because it is locked. The picture appears after someone unlocks it.'
+                : 'Host is online - waiting for the host to click Start Sharing...';
             clientStatusMsg.style.color = '#58a6ff';
         }
     });

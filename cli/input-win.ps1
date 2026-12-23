@@ -136,51 +136,6 @@ public static class AeroInput {
 [AeroInput]::LocalPriority = ($env:AEROSYNC_LOCAL_PRIORITY -ne 'off')
 $pausedAt = 0
 [Console]::Out.WriteLine('ready')
-
-# Notify the host when this session unlocks, using Windows' own documented session-notification
-# API (WTSRegisterSessionNotification / WM_WTSSESSION_CHANGE) - version-stable, unlike trying to
-# scrape specific event-log IDs (those vary across Windows builds). The screen-capture browser
-# can't see the lock screen and often doesn't resume capture cleanly on its own after unlock, so
-# aerosync-host.js uses this signal to restart the capture browser right after unlock.
-try {
-    Add-Type -ReferencedAssemblies 'System.Windows.Forms' -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-using System.Windows.Forms;
-
-public class AeroSessionWatcher : NativeWindow {
-    [DllImport("wtsapi32.dll", SetLastError = true)] static extern bool WTSRegisterSessionNotification(IntPtr hWnd, uint dwFlags);
-    const uint NOTIFY_FOR_THIS_SESSION = 0;
-    const int WM_WTSSESSION_CHANGE = 0x02B1;
-    const int WTS_SESSION_UNLOCK = 8;
-
-    // Started from C#: a PowerShell scriptblock has no runspace on a new thread and would crash the helper.
-    public static void StartInBackground() {
-        var t = new System.Threading.Thread(Start);
-        t.IsBackground = true;
-        t.SetApartmentState(System.Threading.ApartmentState.STA);
-        t.Start();
-    }
-    public static void Start() {
-        var w = new AeroSessionWatcher();
-        w.CreateHandle(new CreateParams());
-        WTSRegisterSessionNotification(w.Handle, NOTIFY_FOR_THIS_SESSION);
-        Application.Run();
-    }
-    protected override void WndProc(ref Message m) {
-        if (m.Msg == WM_WTSSESSION_CHANGE && m.WParam.ToInt32() == WTS_SESSION_UNLOCK) {
-            Console.Out.WriteLine("session-unlock");
-            Console.Out.Flush();
-        }
-        base.WndProc(ref m);
-    }
-}
-'@
-    [AeroSessionWatcher]::StartInBackground()
-} catch {
-    [Console]::Error.WriteLine("unlock-watch unavailable: $($_.Exception.Message)")
-}
-
 while ($true) {
     $line = [Console]::In.ReadLine()
     if ($null -eq $line) { break }
