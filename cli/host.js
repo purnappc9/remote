@@ -41,7 +41,9 @@
             if (!cb) return;
             if (!m.pending) waitingAuth.delete(m.rid);
             cb(m);
-        } else if (m.kind === 'approved-list') {
+        } else if (m.kind === 'control-paused') {
+            authedConns.forEach(c => { try { c.send({ type: 'system', action: 'control-paused' }); } catch (e) {} });
+        } else if (m.kind === 'approved-list' && cfg && cfg.approveDevices) {
             authedConns.forEach(c => { if (!m.fps.includes(c.__fp)) { log('access removed, disconnecting device'); dropClient(c); } });
         }
     }
@@ -161,7 +163,7 @@
                 if (!data) return;
                 if (data.type === 'system' && data.action === 'request-stream') {
                     // Default: the username alone connects, no prompt. Approval is opt-in (config approveDevices on).
-                    if (!cfg.approveDevices) { conn.__authed = true; startStream(conn); return; }
+                    if (!cfg.approveDevices) { conn.__authed = true; authedConns.add(conn); startStream(conn); return; }
                     // Step 1: challenge. The device key must sign this nonce, so nothing sent here can be replayed.
                     if (conn.__authed || conn.__pub) return;
                     if (typeof data.pubKey !== 'string') { log('refused a web client without a device key'); return refuse(conn, 'update'); }

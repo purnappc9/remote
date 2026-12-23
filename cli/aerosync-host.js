@@ -256,17 +256,17 @@ function parseSignaling(raw) {
     return { host: m[2], port: m[3] ? parseInt(m[3], 10) : (secure ? 443 : 80), path: m[4] || '/', secure };
 }
 
-let logStream = null;
+let logReady = false;
 function log(msg) {
     const line = `${new Date().toISOString()} ${msg}`;
     console.log(line);
     try {
-        if (!logStream) {
+        if (!logReady) {
             fs.mkdirSync(HOME, { recursive: true });
             try { if (fs.statSync(LOGFILE).size > 2e6) fs.renameSync(LOGFILE, LOGFILE + '.old'); } catch (e) {}
-            logStream = fs.createWriteStream(LOGFILE, { flags: 'a' });
+            logReady = true;
         }
-        logStream.write(line + '\n');
+        fs.appendFileSync(LOGFILE, line + '\n'); // written at once, so the reason for an exit is never lost
     } catch (e) {}
 }
 
@@ -302,13 +302,19 @@ function printInfo(c) {
 }
 
 // ---------- input helper ----------
-function startInput() {
+function startInput(cfg, onEvent) {
     if (process.platform !== 'win32') { log('remote control: input injection is Windows-only for now; screen view still works'); return null; }
     let child = null, ready = false, dead = false;
     const run = () => {
         child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(__dirname, 'input-win.ps1')],
-            { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
-        child.stdout.on('data', d => { if (String(d).includes('ready')) { ready = true; log('remote control ready'); } });
+            { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: Object.assign({}, process.env, { AEROSYNC_LOCAL_PRIORITY: cfg.localPriority === false ? 'off' : 'on' }) });
+        child.stdin.on('error', () => {}); // helper went away; 'exit' restarts it
+        child.stdout.on('data', d => {
+            const s = String(d);
+            if (s.includes('ready')) { ready = true; log('remote control ready'); }
+            if (s.includes('session-unlock')) onEvent('session-unlock');
+            if (s.includes('local-active')) onEvent('local-active');
+        });
         child.stderr.on('data', d => log('input: ' + String(d).trim()));
         child.on('exit', code => { ready = false; if (!dead) { log('input helper exited (' + code + '), restarting'); setTimeout(run, 2000); } });
     };
@@ -451,10 +457,43 @@ function forgetDevice(which) {
 }
 
 // ---------- main host ----------
+// AeroSync's own processes on this PC (Windows): hosts, and capture browsers using our private profile.
+// Returns null if they can't be listed.
+function ownProcesses() {
+    if (process.platform !== 'win32') return null;
+    const ps = "Get-CimInstance Win32_Process -Filter \"Name='node.exe' or Name='aerosync-host.exe' or Name='msedge.exe' or Name='chrome.exe'\" | " +
+        "Where-Object { $_.CommandLine } | ForEach-Object { [string]$_.ProcessId + '|' + $_.CreationDate.ToFileTimeUtc() + '|' + $_.Name + '|' + $_.CommandLine }";
+    const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', timeout: 20000, windowsHide: true });
+    if (r.status !== 0) return null;
+    const hosts = [], browsers = [];
+    for (const line of String(r.stdout).split(/\r?\n/)) {
+        const m = line.match(/^(\d+)\|(\d+)\|([^|]+)\|(.*)$/);
+        if (!m) continue;
+        const p = { pid: +m[1], born: BigInt(m[2]) }, name = m[3].toLowerCase(), cmd = m[4];
+        if (name === 'msedge.exe' || name === 'chrome.exe') { if (/[\\/]\.aerosync[\\/]browser-profile/i.test(cmd) && !/--type=/.test(cmd)) browsers.push(p); }
+        // Only running hosts ("start", or no command), not short-lived ones like "status".
+        else if (/aerosync-host(\.js|\.exe)?"?(\s+start\b.*|\s+--.*)?\s*$/i.test(cmd)) hosts.push(p);
+    }
+    return { hosts, browsers };
+}
+const killTree = pid => spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true });
+// Close AeroSync copies left over from a crash or an update. Of two hosts starting together, the newer one stays.
+function killLeftovers({ browsersOnly = false, keep = 0 } = {}) {
+    const own = ownProcesses();
+    if (!own) return 0;
+    const me = own.hosts.find(h => h.pid === process.pid);
+    const old = browsersOnly ? [] : own.hosts.filter(h => h.pid !== process.pid && h.pid !== keep && (!me || h.born < me.born));
+    old.concat(own.browsers).forEach(p => killTree(p.pid));
+    if (old.length + own.browsers.length) log(`closed leftover AeroSync processes (${old.length} host, ${own.browsers.length} browser)`);
+    return old.length;
+}
 function livePid() {
     let pid; try { pid = parseInt(fs.readFileSync(PIDFILE, 'utf8'), 10); } catch (e) { return 0; }
     if (!pid) return 0;
-    try { process.kill(pid, 0); return pid; } catch (e) { return 0; }
+    try { process.kill(pid, 0); } catch (e) { return 0; }
+    // After a restart Windows may give the old number to another program, so check that it's really us.
+    const own = ownProcesses();
+    return !own || own.hosts.some(h => h.pid === pid) ? pid : 0;
 }
 
 function start(opts) {
@@ -466,6 +505,7 @@ function start(opts) {
         console.log(`AeroSync host already running (pid ${live}) on this machine - one host per system. Run "aerosync-host stop" to replace it.`);
         return;
     }
+    killLeftovers();
     if (opts.show !== undefined) cfg.show = opts.show;
     printInfo(cfg);
     fs.writeFileSync(PIDFILE, String(process.pid));
@@ -479,8 +519,15 @@ function start(opts) {
     const files = {
         '/': ['host.html', 'text/html'], '/host.js': ['host.js', 'application/javascript'],
     };
-    const input = cfg.allowControl === false ? null : startInput();
     let lastBridge = 0, browser = null, stopping = false;
+    const input = cfg.allowControl === false ? null : startInput(cfg, ev => {
+        if (ev === 'local-active') wss.clients.forEach(c => { if (c.readyState === 1) c.send(JSON.stringify({ kind: 'control-paused' })); });
+        if (ev === 'session-unlock' && browser) {
+            // The capture browser can't see the lock screen and often doesn't resume cleanly after unlock.
+            log('host: session unlocked, restarting capture to recover the screen feed');
+            try { browser.kill(); } catch (e) {}
+        }
+    });
 
     const server = http.createServer((req, res) => {
         const u = new URL(req.url, origin);
@@ -552,9 +599,17 @@ function start(opts) {
         ];
         if (!cfg.show) args.push('--window-position=-32000,-32000', '--window-size=320,200');
         log(`starting capture browser: ${path.basename(exe)}`);
+        const began = Date.now();
         browser = spawn(exe, args, { stdio: 'ignore', windowsHide: !cfg.show });
         lastBridge = Date.now();
-        browser.on('exit', code => { browser = null; if (!stopping) { log(`capture browser exited (${code}), restarting in 3s`); setTimeout(launchBrowser, 3000); } });
+        browser.on('exit', code => {
+            browser = null;
+            if (stopping) return;
+            log(`capture browser exited (${code}), restarting in 3s`);
+            // Exiting at once means a leftover browser took over our window; close it or windows would pile up.
+            if (Date.now() - began < 10000) killLeftovers({ browsersOnly: true });
+            setTimeout(launchBrowser, 3000);
+        });
     }
 
     // Watchdog: if the page stops talking for 90s, restart the browser.
@@ -562,12 +617,16 @@ function start(opts) {
         if (browser && Date.now() - lastBridge > 90000) { log('host page not responding, restarting browser'); try { browser.kill(); } catch (e) {} }
     }, 15000);
 
+    let portTries = 0;
     server.on('error', e => {
+        // After an auto-update the old process still holds the port for a moment, so wait for it.
+        if (e.code === 'EADDRINUSE' && ++portTries <= 20) { setTimeout(() => server.listen(port, '127.0.0.1'), 500); return; }
         if (e.code === 'EADDRINUSE') log(`ERROR: port ${port} in use. Another host running? Try: aerosync-host stop   or   aerosync-host --port 47900`);
         else log('server error: ' + e.message);
         process.exit(1);
     });
-    server.listen(port, '127.0.0.1', () => { log(`local bridge on ${origin}`); launchBrowser(); });
+    server.once('listening', () => { log(`local bridge on ${origin}`); launchBrowser(); });
+    server.listen(port, '127.0.0.1');
 
     const shutdown = () => {
         stopping = true;
@@ -603,13 +662,14 @@ function background() {
 }
 function stop() {
     let pid; try { pid = parseInt(fs.readFileSync(PIDFILE, 'utf8'), 10); } catch (e) {}
-    if (!pid) { console.log('No running host found.'); return; }
+    pid = pid && livePid(); // never kill an unrelated program that now has this number
+    if (!pid) { console.log(killLeftovers() ? 'Host stopped.' : 'No running host found.'); try { fs.unlinkSync(PIDFILE); } catch (e) {} return; }
     let finished = false; // rosterPost's callback and the 3s fallback can both fire - only act once
     const done = () => {
         if (finished) return;
         finished = true;
         try {
-            if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(pid), '/T', '/F']);
+            if (process.platform === 'win32') killTree(pid);
             else process.kill(pid, 'SIGTERM');
             console.log('Host stopped.');
         } catch (e) { console.log('Host was not running.'); }
@@ -628,10 +688,8 @@ function stop() {
     else done();
 }
 function status() {
-    let pid; try { pid = parseInt(fs.readFileSync(PIDFILE, 'utf8'), 10); } catch (e) {}
-    let running = false;
-    if (pid) { try { process.kill(pid, 0); running = true; } catch (e) {} }
-    console.log(running ? `Running (pid ${pid})` : 'Not running');
+    const pid = livePid();
+    console.log(pid ? `Running (pid ${pid})` : 'Not running');
     try { const lines = fs.readFileSync(LOGFILE, 'utf8').trim().split('\n'); console.log(lines.slice(-12).join('\n')); } catch (e) {}
 }
 
@@ -651,6 +709,7 @@ function help() {
   aerosync-host set-signaling "<host[:port][/path]>"
   aerosync-host use-server <code>  use your own Oracle relay (see server/setup-oracle.sh)
   aerosync-host config <key> <value>   name, fps, port, captureSource, browser, allowControl, forceRelay, autoUpdate,
+                                       localPriority (off = don't pause remote control while someone uses this PC)
                                        approveDevices (on = ask on this PC before a new device can connect; default off)
   aerosync-host set-user <name> set the primary username/email (changes the device ID)
   aerosync-host add-user <name> also appear under another username (live, no restart)
@@ -718,10 +777,10 @@ switch (cmd) {
         if (v && !parseSignaling(v)) { console.log('Could not parse that signaling server.'); process.exit(1); }
         c.signaling = v; delete c.__new; saveConfig(c); console.log('Signaling saved.'); break; }
     case 'config': { const c = ensureConfig(opts); const k = pos[1]; let v = pos.slice(2).join(' ');
-        const allowed = ['name', 'fps', 'port', 'captureSource', 'browser', 'allowControl', 'forceRelay', 'show', 'approveDevices'];
+        const allowed = ['name', 'fps', 'port', 'captureSource', 'browser', 'allowControl', 'forceRelay', 'show', 'approveDevices', 'localPriority'];
         if (!allowed.includes(k)) { console.log('Keys: ' + allowed.join(', ')); process.exit(1); }
         if (['fps', 'port'].includes(k)) v = parseInt(v, 10);
-        if (['allowControl', 'forceRelay', 'show', 'approveDevices'].includes(k)) v = /^(1|true|on|yes)$/i.test(v);
+        if (['allowControl', 'forceRelay', 'show', 'approveDevices', 'localPriority'].includes(k)) v = /^(1|true|on|yes)$/i.test(v);
         c[k] = v; delete c.__new; saveConfig(c); console.log(`${k} = ${JSON.stringify(v)}`); break; }
     case 'no-key':
     case 'new-key': console.log('Access Keys are no longer used - the username alone connects. To ask before new devices: aerosync-host config approveDevices on'); break;

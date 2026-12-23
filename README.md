@@ -78,9 +78,16 @@ Bookmark it per machine — open it, and it connects. (The link embeds the relay
 
 ---
 
+## Who has control
+
+- You connect in **view only**. Click **Take control** to use the mouse and keyboard, and **Release control** to go back to watching.
+- The person at the PC has priority. When they use their mouse or keyboard, remote control pauses and returns 3 seconds after they stop. To turn this off on a PC: `aerosync-host config localPriority off`, then `stop` and `bg`.
+
+---
+
 ## Mobile control
 
-On a phone, after connecting you control the PC **by touching the screen directly**:
+On a phone, tap **Take control**, then control the PC **by touching the screen directly**:
 
 | Gesture | Action |
 |---|---|
@@ -123,7 +130,7 @@ Then connect to any of them by typing its name (or bookmark a one‑tap link per
 | `aerosync-host devices` | list the devices allowed to connect |
 | `aerosync-host approve` | allow the waiting device (same as clicking Approve) |
 | `aerosync-host forget <n\|all>` | remove an allowed device |
-| `aerosync-host config <key> <value>` | `name`, `fps`, `port`, `captureSource`, `browser`, `allowControl`, `forceRelay`, `approveDevices` |
+| `aerosync-host config <key> <value>` | `name`, `fps`, `port`, `captureSource`, `browser`, `allowControl`, `forceRelay`, `approveDevices`, `localPriority` |
 
 Options: `--user "<name>"`, `--name "<device name>"`, `--port <n>`, `--show` (show the capture window for debugging).
 

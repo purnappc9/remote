@@ -214,7 +214,7 @@ const hostStatusText = document.getElementById('host-status-text');
 
 let peer = null;
 let dataConnection = null;
-let isControlEnabled = true;
+let isControlEnabled = false; // view only until "Take control" is clicked
 let currentMode = 'none'; // 'client' | 'host'
 let localStream = null;
 let remoteStream = null;
@@ -698,6 +698,8 @@ function connectToHost(hostId, key, isAuto = false) {
                 const sig = toHex(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, priv, msg));
                 if (conn.open) conn.send({ type: 'system', action: 'challenge-response', sig });
             } catch (e) { diag('could not sign challenge: ' + e.message); }
+        } else if (data.action === 'control-paused') {
+            if (isControlEnabled) showSessionNote('Someone is using that PC. Your control is paused until they stop for 3 seconds.', 2500);
         } else if (data.action === 'approval-pending') {
             clientStatusText.textContent = 'Waiting for approval: click Approve on the host PC. You only do this once.';
             clientStatusMsg.style.color = '#e3b341';
@@ -830,7 +832,9 @@ disconnectBtn.addEventListener('click', () => { cancelAutoRetry(); resetUI(); })
 // LockWorkStation is callable by the logged-in user's own process. Routed as a 'command' message
 // so host.js/aerosync-host.js can tell it apart from ordinary mouse/keyboard input.
 const lockBtn = document.getElementById('lock-btn');
-if (lockBtn) lockBtn.addEventListener('click', () => sendControl('command', 'lock'));
+if (lockBtn) lockBtn.addEventListener('click', () => { // works in view only too
+    if (isConnected && dataConnection && dataConnection.open) dataConnection.send({ type: 'command', action: 'lock' });
+});
 
 // ---- Fullscreen + Keyboard Lock: lets Alt+Tab, Alt+F4, the Windows key, etc. reach the remote
 // system instead of being caught by the local browser/OS. Keyboard Lock only works in Chromium
@@ -901,7 +905,7 @@ function resetUI() {
         if (keepClientStatus) { keepClientStatus = false; }
         else { clientStatusText.textContent = 'Disconnected.'; clientStatusMsg.style.color = '#8b949e'; }
         removeControlListeners();
-        setControlMode(true);
+        setControlMode(false);
     }
 }
 
@@ -922,21 +926,41 @@ function resetApp() {
     hostStatusMsg.style.color = '#8b949e';
 }
 
+// Registered once: adding it per connection made the button toggle twice after a reconnect.
+if (toggleControlBtn) toggleControlBtn.addEventListener('click', () => { setControlMode(!isControlEnabled); toggleControlBtn.blur(); });
+let sessionNoteTimer = null;
+function showSessionNote(text, ms) {
+    const el = document.getElementById('session-note');
+    if (!el) return;
+    el.textContent = text;
+    el.classList.remove('hidden');
+    clearTimeout(sessionNoteTimer);
+    sessionNoteTimer = setTimeout(() => el.classList.add('hidden'), ms);
+}
+
 function setControlMode(enabled) {
+    if (!enabled && isControlEnabled) releaseHeldInput();
     isControlEnabled = enabled;
     if (enabled) {
         document.body.classList.remove('controls-disabled');
         if (toggleControlBtn) {
-            toggleControlBtn.textContent = 'Controls: ON';
+            toggleControlBtn.textContent = '🖱️ Release control';
             toggleControlBtn.classList.add('active');
         }
     } else {
         document.body.classList.add('controls-disabled');
         if (toggleControlBtn) {
-            toggleControlBtn.textContent = 'Controls: OFF';
+            toggleControlBtn.textContent = '🖱️ Take control';
             toggleControlBtn.classList.remove('active');
         }
     }
+}
+
+// Keys still down when control is released would stay stuck on the remote PC, so let go of them first.
+const heldInputKeys = new Set();
+function releaseHeldInput() {
+    heldInputKeys.forEach(key => sendControl('keyboard', { type: 'up', key }));
+    heldInputKeys.clear();
 }
 
 // OS Control Logic
@@ -1022,12 +1046,14 @@ function handleKeyDown(e) {
     if (!isConnected) return;
     if (!isControlEnabled) return;
     e.preventDefault();
+    heldInputKeys.add(e.key);
     sendControl('keyboard', { type: 'down', key: e.key });
 }
 
 function handleKeyUp(e) {
-    if (!isConnected) return;
+    if (!isConnected || !isControlEnabled) return;
     e.preventDefault();
+    heldInputKeys.delete(e.key);
     sendControl('keyboard', { type: 'up', key: e.key });
 }
 
@@ -1365,14 +1391,9 @@ function setupControlListeners() {
         toggleTrackpadVisibility(true);
     }, { passive: true });
 
-    if (toggleControlBtn) {
-        toggleControlBtn.addEventListener('click', () => {
-            setControlMode(!isControlEnabled);
-        });
-        // Set initial state
-        setControlMode(true);
-    }
-    
+    setControlMode(false); // connect as view only
+    showSessionNote('View only. Click "Take control" to use the mouse and keyboard.', 6000);
+
     window.addEventListener('keydown', handleKeyDown);
     window.addEventListener('keyup', handleKeyUp);
 }

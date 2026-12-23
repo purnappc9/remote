@@ -525,3 +525,28 @@ video {
 }
 
 #remote-video { touch-action: none; -webkit-user-select: none; user-select: none; }
+
+#session-note {
+    position: absolute;
+    left: 50%;
+    bottom: 24px;
+    transform: translateX(-50%);
+    z-index: 60;
+    max-width: 90%;
+    padding: 10px 16px;
+    border-radius: 8px;
+    background: rgba(13, 17, 23, 0.92);
+    color: #fff;
+    font-size: 0.9rem;
+    text-align: center;
+    pointer-events: none;
+}
+#session-note.hidden { display: none; }
+
+/* Phones: keep Take control and Disconnect on screen */
+@media (max-width: 700px) {
+    .top-bar { padding: 0 8px; }
+    .top-bar .host-info, .top-bar #record-btn { display: none; }
+    .top-bar-actions { width: 100%; gap: 6px; justify-content: space-between; }
+    .top-bar-actions button { padding: 6px 8px; font-size: 0.72rem; white-space: nowrap; }
+}

@@ -46,7 +46,7 @@ Signaling (wss) and TURN (TLS) both run on port **443**, so they get through mos
 | `aerosync-host devices` | list the devices allowed to connect |
 | `aerosync-host approve` | allow the waiting device (same as clicking Approve) |
 | `aerosync-host forget <n\|all>` | remove an allowed device |
-| `aerosync-host config <key> <value>` | `name`, `fps`, `port`, `captureSource`, `browser`, `allowControl`, `forceRelay`, `show`, `approveDevices` (ask before a new device can connect, off by default) |
+| `aerosync-host config <key> <value>` | `name`, `fps`, `port`, `captureSource`, `browser`, `allowControl`, `forceRelay`, `show`, `approveDevices` (ask before a new device can connect, off by default), `localPriority` (pause remote control while someone uses this PC, on by default) |
 
 Config, allowed devices and log: `host.json`, `devices.json` and `host.log` in `%USERPROFILE%\.aerosync`.
 
