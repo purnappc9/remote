@@ -41,7 +41,7 @@ aerosync-host setup               # register + autostart + run hidden in backgro
 
 ### 2. Connect (from any device)
 
-Open **https://purnappc9.github.io/remote/** → **Join a Session** → type the username (`purna`) → **Connect**. The first time, click **Allow** on the host PC.
+Open **https://purnappc9.github.io/remote/** → **Join a Session** → type the username (`purna`) → **Connect**. The first time, click **Approve** on the host PC.
 
 That’s it on the same network. For a **different** network (mobile data, office ↔ home) you also need a relay — see below.
 
@@ -121,7 +121,7 @@ Then connect to any of them by typing its name (or bookmark a one‑tap link per
 | `aerosync-host set-turn "<turn url or JSON>"` | set TURN only |
 | `aerosync-host set-signaling <host>` | set signaling only |
 | `aerosync-host devices` | list the devices allowed to connect |
-| `aerosync-host approve <code>` | allow a waiting device (same as clicking Allow) |
+| `aerosync-host approve` | allow the waiting device (same as clicking Approve) |
 | `aerosync-host forget <n\|all>` | remove an allowed device |
 | `aerosync-host config <key> <value>` | `name`, `fps`, `port`, `captureSource`, `browser`, `allowControl`, `forceRelay` |
 
@@ -131,7 +131,7 @@ Options: `--user "<name>"`, `--name "<device name>"`, `--port <n>`, `--show` (sh
 
 ## Security: approve each device once
 
-- The first time a browser connects, the host PC shows **Allow / Deny** with a 6-digit code. Allow it only if the same code is on your device. After that, the device connects without asking.
+- The first time a browser connects, the host PC shows a notification with **Approve / Deny** and the device's type, such as "Chrome on Android". Approve only if you are the one connecting. After that, the device connects without asking.
 - Each browser holds its own private key, which never leaves it. The host checks a signed challenge every time, so knowing the username is not enough to connect.
 - Clearing the browser's site data, or using another browser or a private window, counts as a new device.
 - No reply within 2 minutes counts as no. Three refusals in a row pause new requests for 10 minutes.

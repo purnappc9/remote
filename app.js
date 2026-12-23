@@ -313,7 +313,7 @@ function describeDevice() {
 }
 const AUTH_MESSAGES = {
     denied: 'The host PC denied this device.',
-    timeout: 'Nobody clicked Allow on the host PC in time. Connect again to retry.',
+    timeout: 'Nobody clicked Approve on the host PC in time. Connect again to retry.',
     busy: 'The host PC is not taking new device requests right now. Wait a little and retry.',
     update: 'This page is out of date. Refresh it and connect again.'
 };
@@ -699,7 +699,7 @@ function connectToHost(hostId, key, isAuto = false) {
                 if (conn.open) conn.send({ type: 'system', action: 'challenge-response', sig });
             } catch (e) { diag('could not sign challenge: ' + e.message); }
         } else if (data.action === 'approval-pending') {
-            clientStatusText.textContent = `First time on this PC: click Allow on the host. Code: ${data.code}`;
+            clientStatusText.textContent = 'Waiting for approval: click Approve on the host PC. You only do this once.';
             clientStatusMsg.style.color = '#e3b341';
         } else if (data.action === 'auth-failed') {
             cancelAutoRetry();

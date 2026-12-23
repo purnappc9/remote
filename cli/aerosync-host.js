@@ -335,8 +335,6 @@ function saveDevices(d) {
     fs.renameSync(tmp, DEVICES);
 }
 const isApproved = fp => loadDevices().approved.some(d => d.fp === fp);
-// Same 6 digits are shown on the connecting device, so you can tell whose request this is.
-function pairCode(fp) { const n = String(parseInt(fp.slice(0, 12), 16) % 1000000).padStart(6, '0'); return n.slice(0, 3) + ' ' + n.slice(3); }
 function cleanName(s) { return String(s || '').replace(/[^\x20-\x7e]/g, '').trim().slice(0, 40) || 'Unknown device'; }
 function approveDevice(fp, name) {
     const d = loadDevices();
@@ -346,35 +344,55 @@ function approveDevice(fp, name) {
 }
 function dropPending(fp) { const d = loadDevices(); d.pending = d.pending.filter(p => p.fp !== fp); saveDevices(d); }
 
-// Windows prompt. The device name is untrusted, so it goes in through the environment, never into the script text.
+// Windows notification-style prompt, bottom right. It never takes keyboard focus, so typing cannot approve by accident.
+// The device name is untrusted, so it goes in through the environment, never into the script text.
 const PROMPT_PS = `
-Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-[System.Windows.Forms.Application]::EnableVisualStyles()
-$f = New-Object System.Windows.Forms.Form
-$f.Text = 'AeroSync'; $f.ClientSize = '420,190'; $f.FormBorderStyle = 'FixedDialog'
-$f.MaximizeBox = $false; $f.MinimizeBox = $false; $f.TopMost = $true; $f.StartPosition = 'CenterScreen'
-$f.Font = New-Object System.Drawing.Font('Segoe UI', 10)
-$l = New-Object System.Windows.Forms.Label
-$l.UseMnemonic = $false; $l.Location = '20,16'; $l.Size = '380,110'
-$l.Text = 'Allow this device to see and control this PC?' + [Environment]::NewLine + [Environment]::NewLine + $env:AEROSYNC_DEVICE + [Environment]::NewLine + 'Code: ' + $env:AEROSYNC_CODE + [Environment]::NewLine + [Environment]::NewLine + 'Allow only if the same code is on your device.'
-$d = New-Object System.Windows.Forms.Button
-$d.Text = 'Deny'; $d.Location = '300,140'; $d.Size = '100,34'; $d.DialogResult = 'No'; $d.TabIndex = 0
-$a = New-Object System.Windows.Forms.Button
-$a.Text = 'Allow'; $a.Location = '190,140'; $a.Size = '100,34'; $a.DialogResult = 'Yes'; $a.TabIndex = 1
-$f.Controls.AddRange(@($l, $d, $a)); $f.CancelButton = $d; $f.ActiveControl = $d
-$t = New-Object System.Windows.Forms.Timer
-$t.Interval = ${APPROVE_MS}; $t.Add_Tick({ $f.DialogResult = 'Abort' }); $t.Start()
-$r = $f.ShowDialog()
-if ($r -eq 'Yes') { exit 10 } elseif ($r -eq 'Abort') { exit 12 } else { exit 11 }
+Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @'
+using System; using System.Drawing; using System.Runtime.InteropServices; using System.Windows.Forms;
+public class AeroToast : Form {
+  [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int c);
+  [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h, int a, ref int v, int n);
+  int code = 11;
+  protected override bool ShowWithoutActivation { get { return true; } }
+  protected override CreateParams CreateParams { get { var p = base.CreateParams; p.ExStyle |= 0x08000088; return p; } }
+  Control Add(Control c, string t, int x, int y, int w, int h, float k, Font f, Color fg) {
+    c.Text = t; c.SetBounds((int)(x*k), (int)(y*k), (int)(w*k), (int)(h*k)); c.Font = f; c.ForeColor = fg; Controls.Add(c); return c;
+  }
+  Button Btn(string t, int x, float k, Font f, Color bg, Color fg, int result) {
+    var b = new Button(); Add(b, t, x, 112, 164, 34, k, f, fg);
+    b.BackColor = bg; b.FlatStyle = FlatStyle.Flat; b.FlatAppearance.BorderSize = 0; b.TabStop = false;
+    b.Click += delegate { code = result; Close(); }; return b;
+  }
+  public static int Ask(string device, int ms) {
+    SetProcessDPIAware(); Application.EnableVisualStyles();
+    var f = new AeroToast(); float k; using (var g = Graphics.FromHwnd(IntPtr.Zero)) k = g.DpiX / 96f;
+    f.Text = "AeroSync"; f.AutoScaleMode = AutoScaleMode.None; f.FormBorderStyle = FormBorderStyle.None; f.ShowInTaskbar = false;
+    f.BackColor = Color.FromArgb(32, 32, 32); f.StartPosition = FormStartPosition.Manual; f.ClientSize = new Size((int)(368*k), (int)(162*k));
+    var area = Screen.PrimaryScreen.WorkingArea; f.Location = new Point(area.Right - f.Width - (int)(12*k), area.Bottom - f.Height - (int)(12*k));
+    var small = new Font("Segoe UI", 9f); var bold = new Font("Segoe UI Semibold", 10.5f); var grey = Color.FromArgb(200, 200, 200);
+    f.Add(new Label(), "AeroSync", 16, 12, 336, 20, k, small, grey);
+    f.Add(new Label { UseMnemonic = false, AutoEllipsis = true }, device + " wants to connect", 16, 36, 336, 24, k, bold, Color.White);
+    f.Add(new Label(), "It will be able to see and control this PC. You only need to approve it once.", 16, 62, 336, 42, k, small, grey);
+    f.Btn("Approve", 16, k, small, Color.FromArgb(0, 103, 192), Color.White, 10);
+    f.Btn("Deny", 188, k, small, Color.FromArgb(62, 62, 62), Color.White, 11);
+    f.HandleCreated += delegate { int v = 2; try { DwmSetWindowAttribute(f.Handle, 33, ref v, 4); } catch (Exception) {} };
+    f.Shown += delegate { ShowWindow(f.Handle, 4); f.TopMost = true; };
+    var t = new Timer { Interval = ms }; t.Tick += delegate { f.code = 12; f.Close(); }; t.Start();
+    Application.Run(f); return f.code;
+  }
+}
+'@
+exit [AeroToast]::Ask($env:AEROSYNC_DEVICE, ${APPROVE_MS})
 `;
-function showPrompt(name, code, cb) {
-    if (process.platform !== 'win32') return null; // elsewhere: aerosync-host approve <code>
+function showPrompt(name, cb) {
+    if (process.platform !== 'win32') return null; // elsewhere: aerosync-host approve
     // windowsHide would also hide the dialog itself, so hide only the console via -WindowStyle.
     const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
         '-EncodedCommand', Buffer.from(PROMPT_PS, 'utf16le').toString('base64')],
-        { stdio: 'ignore', env: Object.assign({}, process.env, { AEROSYNC_DEVICE: name, AEROSYNC_CODE: code }) });
+        { stdio: 'ignore', env: Object.assign({}, process.env, { AEROSYNC_DEVICE: name }) });
     child.on('error', e => log('approval prompt failed: ' + e.message));
-    child.on('exit', c => { if (c === 10) cb('allow'); else if (c === 11) cb('denied'); else if (c !== 12 && c !== null) log('approval prompt closed (' + c + '); use: aerosync-host approve ' + code.replace(' ', '')); });
+    child.on('exit', c => { if (c === 10) cb('allow'); else if (c === 11) cb('denied'); else if (c !== 12 && c !== null) log('approval prompt closed (' + c + '); use: aerosync-host approve'); });
     return child;
 }
 
@@ -382,8 +400,8 @@ function showPrompt(name, code, cb) {
 let request = null, refusals = 0, quietUntil = 0;
 function requestApproval(fp, rawName, reply) {
     if (isApproved(fp)) return reply({ ok: true });
-    const name = cleanName(rawName), code = pairCode(fp);
-    if (request && request.fp === fp) { request.replies.push(reply); return reply({ pending: true, code }); }
+    const name = cleanName(rawName);
+    if (request && request.fp === fp) { request.replies.push(reply); return reply({ pending: true }); }
     if (request || Date.now() < quietUntil) { log('ignored a request from an unapproved device (' + name + ')'); return reply({ ok: false, reason: 'busy' }); }
     const r = request = { fp, replies: [reply] };
     const finish = result => {
@@ -391,40 +409,39 @@ function requestApproval(fp, rawName, reply) {
         request = null;
         clearInterval(r.poll); clearTimeout(r.timer);
         if (r.child) { try { r.child.kill(); } catch (e) {} }
-        if (result === 'allow') { approveDevice(fp, name); refusals = 0; log('device approved: ' + name + ' (' + code + ')'); }
+        if (result === 'allow') { approveDevice(fp, name); refusals = 0; log('device approved: ' + name); }
         else {
             dropPending(fp);
             quietUntil = Date.now() + (++refusals >= 3 ? 600000 : 10000);
-            log('device not approved (' + result + '): ' + name + ' (' + code + ')');
+            log('device not approved (' + result + '): ' + name);
         }
         r.replies.forEach(x => x(result === 'allow' ? { ok: true } : { ok: false, reason: result }));
     };
     const d = loadDevices();
-    d.pending = [{ fp, name, code, at: new Date().toISOString() }];
+    d.pending = [{ fp, name, at: new Date().toISOString() }];
     saveDevices(d);
-    log('new device wants to connect: ' + name + ' | code ' + code + ' | click Allow, or run: aerosync-host approve ' + code.replace(' ', ''));
-    reply({ pending: true, code });
-    r.child = showPrompt(name, code, finish);
+    log('new device wants to connect: ' + name + ' | click Approve, or run: aerosync-host approve');
+    reply({ pending: true });
+    r.child = showPrompt(name, finish);
     r.poll = setInterval(() => { if (isApproved(fp)) finish('allow'); }, 1000); // approved from the command line
     r.timer = setTimeout(() => finish('timeout'), APPROVE_MS);
 }
 
 function listDevices() {
     const d = loadDevices();
-    if (!d.approved.length) console.log('No approved devices yet. Connect from a device and click Allow on this PC.');
-    d.approved.forEach((a, i) => console.log(`  ${i + 1}. ${a.name}   code ${pairCode(a.fp)}   added ${String(a.added).slice(0, 10)}`));
-    d.pending.filter(p => Date.now() - Date.parse(p.at) < APPROVE_MS).forEach(p => console.log(`  waiting: ${p.name}   code ${p.code}`));
+    if (!d.approved.length) console.log('No approved devices yet. Connect from a device and click Approve on this PC.');
+    d.approved.forEach((a, i) => console.log(`  ${i + 1}. ${a.name}   added ${String(a.added).slice(0, 16).replace('T', ' ')} UTC`));
+    d.pending.filter(p => Date.now() - Date.parse(p.at) < APPROVE_MS).forEach(p => console.log(`  waiting: ${p.name}   (allow it: aerosync-host approve)`));
 }
-function approveCode(raw) {
-    const want = String(raw || '').replace(/\D/g, '');
-    const p = loadDevices().pending.find(x => x.code.replace(' ', '') === want && Date.now() - Date.parse(x.at) < APPROVE_MS);
-    if (!want || !p) { console.log('No waiting device with that code. Try connecting again, then: aerosync-host approve <code>'); process.exitCode = 1; return; }
+function approveWaiting() { // only one request can wait at a time
+    const p = loadDevices().pending.find(x => Date.now() - Date.parse(x.at) < APPROVE_MS);
+    if (!p) { console.log('No device is waiting. Try connecting again, then: aerosync-host approve'); process.exitCode = 1; return; }
     approveDevice(p.fp, p.name);
     console.log('Approved: ' + p.name);
 }
 function forgetDevice(which) {
     const d = loadDevices();
-    if (which === 'all') { d.approved = []; saveDevices(d); console.log('All devices removed. Each one needs Allow again.'); return; }
+    if (which === 'all') { d.approved = []; saveDevices(d); console.log('All devices removed. Each one needs approval again.'); return; }
     const i = /^\d+$/.test(which || '') ? parseInt(which, 10) - 1 : -1;
     if (!d.approved[i]) { console.log('Usage: aerosync-host forget <number from "aerosync-host devices" | all>'); process.exitCode = 1; return; }
     const [gone] = d.approved.splice(i, 1);
@@ -638,7 +655,7 @@ function help() {
   aerosync-host remove-user <name>  stop appearing under a username
   aerosync-host users           list this system's usernames
   aerosync-host devices         list the devices allowed to connect
-  aerosync-host approve <code>  allow a waiting device (same as clicking Allow)
+  aerosync-host approve         allow the waiting device (same as clicking Approve)
   aerosync-host forget <n|all>  remove an allowed device
 
   Options: --name "<device name>"  --port <n>  --show (show the capture window for debugging)
@@ -674,7 +691,7 @@ switch (cmd) {
         autostart(true);
         stop();
         background();
-        console.log('Done. On any device, open the web client and type the username above, then click Allow on this PC the first time.');
+        console.log('Done. On any device, open the web client and type the username above, then click Approve on this PC the first time.');
         break;
     }
     case 'info': printInfo(ensureConfig(opts)); break;
@@ -683,7 +700,7 @@ switch (cmd) {
     case 'status': status(); break;
     case 'update': forceUpdate(); break;
     case 'devices': listDevices(); break;
-    case 'approve': approveCode(pos.slice(1).join('')); break;
+    case 'approve': approveWaiting(); break;
     case 'forget': forgetDevice(pos[1]); break;
     case 'autostart': autostart(pos[1] !== 'off'); break;
     case 'set-turn': { const c = ensureConfig(opts); const v = pos.slice(1).join(' ');

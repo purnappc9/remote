@@ -15,7 +15,7 @@ aerosync-host setup --name "Office PC"
 `setup` registers the PC, prints its **Username** and **ID**, turns on autostart and starts the host hidden in the background.
 
 On the device you connect from, open the web client, choose **Join a Session**, type the username and pick the system.
-The first time, the host PC shows **Allow / Deny** with a 6-digit code: click **Allow** if the same code is on your device. You only do this once per device.
+The first time, the host PC shows a notification: click **Approve**. You only do this once per device.
 
 ## Your own relay server (Oracle Cloud): the most stable option behind firewalls and VPNs
 
@@ -44,7 +44,7 @@ Signaling (wss) and TURN (TLS) both run on port **443**, so they get through mos
 | `aerosync-host set-turn "<turn url or JSON>"` | TURN only |
 | `aerosync-host set-signaling <host>` | signaling only |
 | `aerosync-host devices` | list the devices allowed to connect |
-| `aerosync-host approve <code>` | allow a waiting device (same as clicking Allow) |
+| `aerosync-host approve` | allow the waiting device (same as clicking Approve) |
 | `aerosync-host forget <n\|all>` | remove an allowed device |
 | `aerosync-host config <key> <value>` | `name`, `fps`, `port`, `captureSource`, `browser`, `allowControl`, `forceRelay`, `show` |
 

@@ -178,7 +178,7 @@
                         if (!fp) { log('refused a device with a bad signature'); return refuse(conn, 'denied'); }
                         askNode(fp, conn.__name, r => {
                             if (!conn.open) return;
-                            if (r.pending) { try { conn.send({ type: 'system', action: 'approval-pending', code: r.code }); } catch (e) {} return; }
+                            if (r.pending) { try { conn.send({ type: 'system', action: 'approval-pending' }); } catch (e) {} return; }
                             if (!r.ok) return refuse(conn, r.reason || 'denied');
                             conn.__fp = fp; conn.__authed = true; authedConns.add(conn);
                             startStream(conn);
