@@ -99,6 +99,13 @@ function ownsHost(username, hostId) {
     const d = db[hostId];
     return !!(d && (Array.isArray(d.users) ? d.users.includes(username) : d.user === username));
 }
+function allDevices() {   // every system the roster knows, with its mapped usernames (admin view)
+    let db = {}; try { db = JSON.parse(fs.readFileSync(ROSTER_FILE, 'utf8')) || {}; } catch (e) {}
+    const now = Date.now();
+    return Object.values(db)
+        .map(d => ({ id: d.id, uid: d.uid, name: d.name, users: Array.isArray(d.users) ? d.users : (d.user ? [d.user] : []), online: (now - d.ts) < ONLINE_MS, lastSeen: d.ts }))
+        .sort((a, b) => (b.online - a.online) || (b.lastSeen - a.lastSeen));
+}
 
 // ---- http ----
 const CORS = {
@@ -174,10 +181,14 @@ const server = http.createServer(async (req, res) => {
         const k = String(req.headers['x-admin-key'] || '');
         return k.length === ADMIN_KEY.length && crypto.timingSafeEqual(Buffer.from(k), Buffer.from(ADMIN_KEY));
     };
+    if (p === '/admin/systems') {
+        if (!isAdmin()) return send(res, 401, { error: 'admin key required' });
+        if (req.method === 'GET') return send(res, 200, { systems: allDevices() });
+    }
     if (p.startsWith('/admin/users')) {
         if (!isAdmin()) return send(res, 401, { error: 'admin key required' });
         const users = loadUsers();
-        if (req.method === 'GET') return send(res, 200, { users: Object.keys(users).map(n => ({ username: n, mustChange: !!users[n].mustChange, created: users[n].created })) });
+        if (req.method === 'GET') return send(res, 200, { users: Object.keys(users).map(n => ({ username: n, mustChange: !!users[n].mustChange, created: users[n].created, devices: rosterDevices(n) })) });
         if (req.method === 'POST') {
             const b = await body(req); const name = slug(b.username);
             if (!name) return send(res, 400, { error: 'username required' });

@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AeroSync — Admin</title>
+<style>
+  :root{--bg:#0f1115;--card:#171a21;--line:#262b36;--fg:#e8ebf0;--mut:#8c93a1;--accent:#4f8cff;--ok:#2fbf71;--off:#555c6a;--danger:#e5533c;--warn:#e0a92e}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,Segoe UI,Roboto,sans-serif}
+  header{padding:16px 20px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+  h1{font-size:18px;margin:0;font-weight:600}
+  .wrap{max-width:1000px;margin:0 auto;padding:20px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;margin-bottom:18px}
+  .card h2{font-size:14px;text-transform:uppercase;letter-spacing:.04em;color:var(--mut);margin:0 0 12px}
+  input,button{font:inherit}
+  input[type=text],input[type=password]{background:#0c0e12;border:1px solid var(--line);color:var(--fg);border-radius:7px;padding:8px 10px;min-width:180px}
+  button{background:var(--accent);color:#fff;border:0;border-radius:7px;padding:8px 14px;cursor:pointer;font-weight:600}
+  button:hover{filter:brightness(1.08)}
+  button.ghost{background:transparent;border:1px solid var(--line);color:var(--fg);font-weight:500}
+  button.danger{background:transparent;border:1px solid var(--danger);color:var(--danger);font-weight:500}
+  button:disabled{opacity:.5;cursor:default}
+  table{width:100%;border-collapse:collapse}
+  th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{font-size:12px;color:var(--mut);text-transform:uppercase;letter-spacing:.03em}
+  td.actions{white-space:nowrap}
+  td.actions button{padding:5px 10px;margin-left:6px;font-size:12px}
+  .chip{display:inline-flex;align-items:center;gap:5px;background:#0c0e12;border:1px solid var(--line);border-radius:20px;padding:2px 9px;margin:2px 4px 2px 0;font-size:12px}
+  .dot{width:7px;height:7px;border-radius:50%;background:var(--off)}
+  .dot.on{background:var(--ok)}
+  .muted{color:var(--mut)}
+  .pill{font-size:11px;padding:2px 8px;border-radius:12px;border:1px solid var(--line)}
+  .pill.warn{color:var(--warn);border-color:var(--warn)}
+  .pill.ok{color:var(--ok);border-color:var(--ok)}
+  .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+  .msg{margin-left:auto;font-size:13px}
+  .msg.err{color:var(--danger)}
+  .msg.ok{color:var(--ok)}
+  .empty{color:var(--mut);padding:10px 2px}
+  code{background:#0c0e12;border:1px solid var(--line);border-radius:5px;padding:1px 6px}
+  .hide{display:none}
+</style>
+</head>
+<body>
+<header>
+  <h1>AeroSync <span class="muted">Admin</span></h1>
+  <div class="row" style="margin-left:auto">
+    <input id="base" type="text" placeholder="auth base (optional)" title="Defaults to the production relay">
+    <input id="key" type="password" placeholder="admin key" autocomplete="off">
+    <button id="load">Connect</button>
+    <button id="logout" class="ghost hide">Forget key</button>
+  </div>
+</header>
+
+<div class="wrap">
+  <div id="gate" class="card">
+    <h2>Sign in</h2>
+    <p class="muted">Enter the admin key to manage logins and see who maps to which systems. The key is kept only for this browser tab.</p>
+  </div>
+
+  <div id="panel" class="hide">
+    <div class="card">
+      <h2>Create login</h2>
+      <div class="row">
+        <input id="newuser" type="text" placeholder="username (their choice)" autocomplete="off">
+        <button id="create">Create</button>
+        <span id="createmsg" class="msg"></span>
+      </div>
+      <p class="muted" style="margin:10px 0 0">New logins start with the default password and must change it on first sign-in. To let a user reach a machine, run <code>aerosync-host add-user &lt;username&gt;</code> on that host.</p>
+    </div>
+
+    <div class="card">
+      <h2>Logins <span id="ucount" class="muted"></span></h2>
+      <div id="users"></div>
+    </div>
+
+    <div class="card">
+      <h2>Systems <span id="scount" class="muted"></span></h2>
+      <div id="systems"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+const DEFAULT_BASE = 'https://peer.129-225-96-66.sslip.io/auth';
+const $ = id => document.getElementById(id);
+const esc = s => String(s==null?'':s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function base(){ const b = $('base').value.trim().replace(/\/+$/,''); return b || DEFAULT_BASE; }
+function key(){ return sessionStorage.getItem('as_admin_key') || ''; }
+function setMsg(el, text, kind){ el.textContent = text||''; el.className = 'msg' + (kind?(' '+kind):''); }
+function when(ts){ if(!ts) return ''; const d=new Date(ts); return isNaN(d)?'':d.toLocaleString(); }
+
+async function api(path, opts){
+  opts = opts||{};
+  const headers = Object.assign({'x-admin-key': key()}, opts.headers||{});
+  if(opts.body){ headers['Content-Type']='application/json'; opts.body = JSON.stringify(opts.body); }
+  const r = await fetch(base()+path, Object.assign({cache:'no-store'}, opts, {headers}));
+  let j={}; try{ j = await r.json(); }catch(e){}
+  if(!r.ok) throw new Error(j.error || ('HTTP '+r.status));
+  return j;
+}
+
+function sysChip(d){
+  return '<span class="chip"><span class="dot'+(d.online?' on':'')+'"></span>'+esc(d.name||d.id)+'</span>';
+}
+
+function renderUsers(users){
+  $('ucount').textContent = '('+users.length+')';
+  if(!users.length){ $('users').innerHTML = '<div class="empty">No logins yet. Create one above.</div>'; return; }
+  let h = '<table><thead><tr><th>Username</th><th>Status</th><th>Systems</th><th>Created</th><th></th></tr></thead><tbody>';
+  for(const u of users){
+    const sys = (u.devices&&u.devices.length) ? u.devices.map(sysChip).join('') : '<span class="muted">none mapped</span>';
+    const status = u.mustChange ? '<span class="pill warn">needs password change</span>' : '<span class="pill ok">active</span>';
+    h += '<tr><td><strong>'+esc(u.username)+'</strong></td><td>'+status+'</td><td>'+sys+'</td><td class="muted">'+esc(when(u.created))+'</td>'
+       + '<td class="actions"><button class="ghost" data-reset="'+esc(u.username)+'">Reset pw</button>'
+       + '<button class="danger" data-del="'+esc(u.username)+'">Delete</button></td></tr>';
+  }
+  h += '</tbody></table>';
+  $('users').innerHTML = h;
+  $('users').querySelectorAll('[data-del]').forEach(b=>b.onclick=()=>delUser(b.dataset.del));
+  $('users').querySelectorAll('[data-reset]').forEach(b=>b.onclick=()=>resetUser(b.dataset.reset));
+}
+
+function renderSystems(systems){
+  $('scount').textContent = '('+systems.length+')';
+  if(!systems.length){ $('systems').innerHTML = '<div class="empty">No systems have reported in yet.</div>'; return; }
+  let h = '<table><thead><tr><th>System</th><th>State</th><th>Device ID</th><th>Mapped logins</th><th>Last seen</th></tr></thead><tbody>';
+  for(const d of systems){
+    const users = (d.users&&d.users.length) ? d.users.map(u=>'<span class="chip">'+esc(u)+'</span>').join('') : '<span class="muted">unmapped</span>';
+    const state = '<span class="chip"><span class="dot'+(d.online?' on':'')+'"></span>'+(d.online?'online':'offline')+'</span>';
+    h += '<tr><td><strong>'+esc(d.name||'—')+'</strong>'+(d.uid?' <span class="muted">#'+esc(d.uid)+'</span>':'')+'</td><td>'+state
+       + '</td><td class="muted"><code>'+esc(d.id)+'</code></td><td>'+users+'</td><td class="muted">'+esc(when(d.lastSeen))+'</td></tr>';
+  }
+  h += '</tbody></table>';
+  $('systems').innerHTML = h;
+}
+
+async function refresh(){
+  const [u, s] = await Promise.all([ api('/admin/users'), api('/admin/systems') ]);
+  renderUsers(u.users||[]);
+  renderSystems(s.systems||[]);
+}
+
+async function connect(){
+  const k = $('key').value.trim();
+  if(k) sessionStorage.setItem('as_admin_key', k);
+  if(!key()){ return; }
+  $('load').disabled = true;
+  try{
+    await refresh();
+    $('gate').classList.add('hide'); $('panel').classList.remove('hide'); $('logout').classList.remove('hide');
+    $('key').value='';
+  }catch(e){
+    sessionStorage.removeItem('as_admin_key');
+    alert('Could not connect: '+e.message);
+  }finally{ $('load').disabled = false; }
+}
+
+async function createUser(){
+  const name = $('newuser').value.trim();
+  if(!name){ return; }
+  $('create').disabled = true; setMsg($('createmsg'),'');
+  try{
+    const r = await api('/admin/users', {method:'POST', body:{username:name}});
+    setMsg($('createmsg'), 'Created "'+r.username+'" — default password: '+r.defaultPassword, 'ok');
+    $('newuser').value='';
+    await refresh();
+  }catch(e){ setMsg($('createmsg'), e.message, 'err'); }
+  finally{ $('create').disabled = false; }
+}
+
+async function delUser(name){
+  if(!confirm('Delete login "'+name+'"? They will no longer be able to sign in.')) return;
+  try{ await api('/admin/users',{method:'DELETE', body:{username:name}}); await refresh(); }
+  catch(e){ alert('Delete failed: '+e.message); }
+}
+
+async function resetUser(name){
+  if(!confirm('Reset "'+name+'" to the default password? They must change it on next sign-in.')) return;
+  try{ const r = await api('/admin/users',{method:'POST', body:{username:name}}); alert('Reset. Default password: '+r.defaultPassword); await refresh(); }
+  catch(e){ alert('Reset failed: '+e.message); }
+}
+
+$('load').onclick = connect;
+$('create').onclick = createUser;
+$('logout').onclick = ()=>{ sessionStorage.removeItem('as_admin_key'); location.reload(); };
+$('key').addEventListener('keydown', e=>{ if(e.key==='Enter') connect(); });
+$('newuser').addEventListener('keydown', e=>{ if(e.key==='Enter') createUser(); });
+// auto-connect if a key is already held for this tab
+if(key()) connect();
+</script>
+</body>
+</html>
