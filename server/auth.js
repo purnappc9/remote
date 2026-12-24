@@ -21,6 +21,8 @@ const SECRET_FILE = path.join(DIR, 'auth-secret');          // HS256 session sec
 const ED_PRIV_FILE = path.join(DIR, 'auth-ed25519.priv');   // connect-token signing key (PEM)
 const ED_PUB_FILE = path.join(DIR, 'auth-ed25519.pub');     // public key (PEM), served to hosts
 const ADMIN_FILE = path.join(DIR, 'admin-key');             // admin API key
+const GRANTS_FILE = path.join(DIR, 'grants.json');          // admin-managed uid -> [usernames] overlay
+const AUDIT_FILE = path.join(DIR, 'audit.json');            // recent login/connect events (capped)
 
 const DEFAULT_PASSWORD = process.env.AEROSYNC_DEFAULT_PASSWORD || 'Hello@123';
 const SESSION_TTL = 12 * 3600;        // seconds
@@ -85,27 +87,46 @@ function connectToken(username, hostId) {
     return payload + '.' + sig;
 }
 
+// ---- admin grant overlay (uid -> [usernames]); survives username/host-id changes since uid is stable ----
+function loadGrants() { try { return JSON.parse(fs.readFileSync(GRANTS_FILE, 'utf8')) || {}; } catch (e) { return {}; } }
+function saveGrants(g) { const tmp = GRANTS_FILE + '.tmp'; fs.writeFileSync(tmp, JSON.stringify(g, null, 2), { mode: 0o600 }); fs.renameSync(tmp, GRANTS_FILE); }
+function grantedUids(username) { const g = loadGrants(), s = new Set(); for (const uid of Object.keys(g)) { if (Array.isArray(g[uid]) && g[uid].includes(username)) s.add(uid); } return s; }
+
 // ---- roster read (presence + ownership) ----
+const advUser = (d, username) => Array.isArray(d.users) ? d.users.includes(username) : d.user === username;
 function rosterDevices(username) {
     let db = {}; try { db = JSON.parse(fs.readFileSync(ROSTER_FILE, 'utf8')) || {}; } catch (e) {}
-    const now = Date.now();
+    const now = Date.now(); const gUids = grantedUids(username);
     return Object.values(db)
-        .filter(d => Array.isArray(d.users) ? d.users.includes(username) : d.user === username)
-        .map(d => ({ id: d.id, uid: d.uid, name: d.name, online: (now - d.ts) < ONLINE_MS, lastSeen: d.ts }))
+        .filter(d => advUser(d, username) || gUids.has(d.uid))
+        .map(d => { const adv = advUser(d, username), grt = gUids.has(d.uid); return { id: d.id, uid: d.uid, name: d.name, online: (now - d.ts) < ONLINE_MS, lastSeen: d.ts, src: adv && grt ? 'both' : (adv ? 'host' : 'grant') }; })
         .sort((a, b) => (b.online - a.online) || (b.lastSeen - a.lastSeen));
 }
 function ownsHost(username, hostId) {
     let db = {}; try { db = JSON.parse(fs.readFileSync(ROSTER_FILE, 'utf8')) || {}; } catch (e) {}
-    const d = db[hostId];
-    return !!(d && (Array.isArray(d.users) ? d.users.includes(username) : d.user === username));
+    const d = db[hostId]; if (!d) return false;
+    if (advUser(d, username)) return true;
+    const g = loadGrants();
+    return !!(d.uid && Array.isArray(g[d.uid]) && g[d.uid].includes(username));
 }
-function allDevices() {   // every system the roster knows, with its mapped usernames (admin view)
+function allDevices() {   // every system the roster knows: advertised users + admin-granted users (admin view)
     let db = {}; try { db = JSON.parse(fs.readFileSync(ROSTER_FILE, 'utf8')) || {}; } catch (e) {}
-    const now = Date.now();
+    const now = Date.now(); const g = loadGrants();
     return Object.values(db)
-        .map(d => ({ id: d.id, uid: d.uid, name: d.name, users: Array.isArray(d.users) ? d.users : (d.user ? [d.user] : []), online: (now - d.ts) < ONLINE_MS, lastSeen: d.ts }))
+        .map(d => ({ id: d.id, uid: d.uid, name: d.name, users: Array.isArray(d.users) ? d.users : (d.user ? [d.user] : []), granted: Array.isArray(g[d.uid]) ? g[d.uid] : [], online: (now - d.ts) < ONLINE_MS, lastSeen: d.ts }))
         .sort((a, b) => (b.online - a.online) || (b.lastSeen - a.lastSeen));
 }
+function deviceByHost(hostId) { let db = {}; try { db = JSON.parse(fs.readFileSync(ROSTER_FILE, 'utf8')) || {}; } catch (e) {} return db[hostId] || null; }
+
+// ---- audit log (capped ring of recent login/connect events) ----
+function loadAudit() { try { return JSON.parse(fs.readFileSync(AUDIT_FILE, 'utf8')) || []; } catch (e) { return []; } }
+function logAudit(ev) { try { const a = loadAudit(); a.push(Object.assign({ t: Date.now() }, ev)); while (a.length > 500) a.shift(); const tmp = AUDIT_FILE + '.tmp'; fs.writeFileSync(tmp, JSON.stringify(a), { mode: 0o600 }); fs.renameSync(tmp, AUDIT_FILE); } catch (e) {} }
+
+// ---- per-username lockout after repeated failures (in-memory) ----
+const fails = new Map();
+function locked(name) { const f = fails.get(name); return !!(f && f.until && Date.now() < f.until); }
+function noteFail(name) { const f = fails.get(name) || { n: 0, until: 0 }; f.n++; if (f.n >= 5) { f.until = Date.now() + 15 * 60000; f.n = 0; } fails.set(name, f); }
+function clearFail(name) { fails.delete(name); }
 
 // ---- http ----
 const CORS = {
@@ -145,7 +166,9 @@ const server = http.createServer(async (req, res) => {
         if (tooMany(ip)) return send(res, 429, { error: 'too many attempts, wait a minute' });
         const b = await body(req);
         const users = loadUsers(); const name = slug(b.username); const rec = users[name];
-        if (!rec || !checkPw(rec, b.password)) return send(res, 401, { error: 'wrong username or password' });
+        if (locked(name)) return send(res, 429, { error: 'too many failed attempts; try again in a few minutes' });
+        if (!rec || !checkPw(rec, b.password)) { noteFail(name); logAudit({ ev: 'login', user: name, ip, ok: false }); return send(res, 401, { error: 'wrong username or password' }); }
+        clearFail(name); logAudit({ ev: 'login', user: name, ip, ok: true });
         return send(res, 200, { token: sessionToken(name), username: name, mustChange: !!rec.mustChange });
     }
 
@@ -173,6 +196,9 @@ const server = http.createServer(async (req, res) => {
         if (rec && rec.mustChange) return send(res, 403, { error: 'must change password first', mustChange: true });
         const host = String(u.searchParams.get('host') || '');
         if (!host || !ownsHost(s.u, host)) return send(res, 403, { error: 'that system is not on your account' });
+        const ip = (req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+        const dev = deviceByHost(host);
+        logAudit({ ev: 'connect', user: s.u, host, uid: dev && dev.uid, name: dev && dev.name, ip });
         return send(res, 200, { token: connectToken(s.u, host), expiresIn: CONNECT_TTL });
     }
 
@@ -184,6 +210,31 @@ const server = http.createServer(async (req, res) => {
     if (p === '/admin/systems') {
         if (!isAdmin()) return send(res, 401, { error: 'admin key required' });
         if (req.method === 'GET') return send(res, 200, { systems: allDevices() });
+    }
+    if (p === '/admin/audit') {
+        if (!isAdmin()) return send(res, 401, { error: 'admin key required' });
+        if (req.method === 'GET') { const lim = Math.min(500, Math.max(1, Number(u.searchParams.get('limit')) || 200)); return send(res, 200, { events: loadAudit().slice(-lim).reverse() }); }
+    }
+    if (p === '/admin/grants') {
+        if (!isAdmin()) return send(res, 401, { error: 'admin key required' });
+        if (req.method === 'GET') return send(res, 200, { grants: loadGrants() });
+    }
+    if (p === '/admin/grant') {
+        if (!isAdmin()) return send(res, 401, { error: 'admin key required' });
+        const b = await body(req); const name = slug(b.username); const uid = String(b.uid || '').trim();
+        if (!name || !uid) return send(res, 400, { error: 'username and uid required' });
+        const g = loadGrants(); const list = Array.isArray(g[uid]) ? g[uid] : [];
+        if (req.method === 'POST') {
+            if (!list.includes(name)) list.push(name);
+            g[uid] = list; saveGrants(g);
+            return send(res, 200, { ok: true, uid, users: list });
+        }
+        if (req.method === 'DELETE') {
+            g[uid] = list.filter(n => n !== name);
+            if (!g[uid].length) delete g[uid];
+            saveGrants(g);
+            return send(res, 200, { ok: true, uid, users: g[uid] || [] });
+        }
     }
     if (p.startsWith('/admin/users')) {
         if (!isAdmin()) return send(res, 401, { error: 'admin key required' });

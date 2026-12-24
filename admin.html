@@ -5,16 +5,16 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AeroSync — Admin</title>
 <style>
-  :root{--bg:#0f1115;--card:#171a21;--line:#262b36;--fg:#e8ebf0;--mut:#8c93a1;--accent:#4f8cff;--ok:#2fbf71;--off:#555c6a;--danger:#e5533c;--warn:#e0a92e}
+  :root{--bg:#0f1115;--card:#171a21;--line:#262b36;--fg:#e8ebf0;--mut:#8c93a1;--accent:#4f8cff;--ok:#2fbf71;--off:#555c6a;--danger:#e5533c;--warn:#e0a92e;--grant:#a371f7}
   *{box-sizing:border-box}
   body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,Segoe UI,Roboto,sans-serif}
   header{padding:16px 20px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:12px;flex-wrap:wrap}
   h1{font-size:18px;margin:0;font-weight:600}
-  .wrap{max-width:1000px;margin:0 auto;padding:20px}
+  .wrap{max-width:1040px;margin:0 auto;padding:20px}
   .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;margin-bottom:18px}
   .card h2{font-size:14px;text-transform:uppercase;letter-spacing:.04em;color:var(--mut);margin:0 0 12px}
-  input,button{font:inherit}
-  input[type=text],input[type=password]{background:#0c0e12;border:1px solid var(--line);color:var(--fg);border-radius:7px;padding:8px 10px;min-width:180px}
+  input,button,select{font:inherit}
+  input[type=text],input[type=password],select{background:#0c0e12;border:1px solid var(--line);color:var(--fg);border-radius:7px;padding:8px 10px;min-width:150px}
   button{background:var(--accent);color:#fff;border:0;border-radius:7px;padding:8px 14px;cursor:pointer;font-weight:600}
   button:hover{filter:brightness(1.08)}
   button.ghost{background:transparent;border:1px solid var(--line);color:var(--fg);font-weight:500}
@@ -26,19 +26,28 @@
   td.actions{white-space:nowrap}
   td.actions button{padding:5px 10px;margin-left:6px;font-size:12px}
   .chip{display:inline-flex;align-items:center;gap:5px;background:#0c0e12;border:1px solid var(--line);border-radius:20px;padding:2px 9px;margin:2px 4px 2px 0;font-size:12px}
+  .chip.grant{border-color:var(--grant)}
+  .chip .x{cursor:pointer;color:var(--mut);font-weight:700;margin-left:2px}
+  .chip .x:hover{color:var(--danger)}
   .dot{width:7px;height:7px;border-radius:50%;background:var(--off)}
   .dot.on{background:var(--ok)}
   .muted{color:var(--mut)}
   .pill{font-size:11px;padding:2px 8px;border-radius:12px;border:1px solid var(--line)}
   .pill.warn{color:var(--warn);border-color:var(--warn)}
   .pill.ok{color:var(--ok);border-color:var(--ok)}
+  .tag{font-size:10px;color:var(--grant);border:1px solid var(--grant);border-radius:10px;padding:0 5px;margin-left:4px}
   .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
   .msg{margin-left:auto;font-size:13px}
   .msg.err{color:var(--danger)}
   .msg.ok{color:var(--ok)}
   .empty{color:var(--mut);padding:10px 2px}
-  code{background:#0c0e12;border:1px solid var(--line);border-radius:5px;padding:1px 6px}
+  code{background:#0c0e12;border:1px solid var(--line);border-radius:5px;padding:1px 6px;font-size:12px}
+  .add{display:inline-flex;gap:5px;align-items:center;margin-top:4px}
+  .add select{min-width:120px;padding:5px 8px;font-size:12px}
+  .add button{padding:5px 10px;font-size:12px}
   .hide{display:none}
+  .legend{font-size:12px;color:var(--mut);margin-top:8px}
+  .legend .tag{color:var(--grant)}
 </style>
 </head>
 <body>
@@ -48,6 +57,7 @@
     <input id="base" type="text" placeholder="auth base (optional)" title="Defaults to the production relay">
     <input id="key" type="password" placeholder="admin key" autocomplete="off">
     <button id="load">Connect</button>
+    <button id="refresh" class="ghost hide">Refresh</button>
     <button id="logout" class="ghost hide">Forget key</button>
   </div>
 </header>
@@ -55,7 +65,7 @@
 <div class="wrap">
   <div id="gate" class="card">
     <h2>Sign in</h2>
-    <p class="muted">Enter the admin key to manage logins and see who maps to which systems. The key is kept only for this browser tab.</p>
+    <p class="muted">Enter the admin key to manage logins, map users to systems, and review activity. The key is kept only for this browser tab.</p>
   </div>
 
   <div id="panel" class="hide">
@@ -66,17 +76,24 @@
         <button id="create">Create</button>
         <span id="createmsg" class="msg"></span>
       </div>
-      <p class="muted" style="margin:10px 0 0">New logins start with the default password and must change it on first sign-in. To let a user reach a machine, run <code>aerosync-host add-user &lt;username&gt;</code> on that host.</p>
+      <p class="muted" style="margin:10px 0 0">New logins start with the default password and must change it on first sign-in.</p>
     </div>
 
     <div class="card">
       <h2>Logins <span id="ucount" class="muted"></span></h2>
       <div id="users"></div>
+      <p class="legend">System sources: plain = advertised by the host (<code>add-user</code>); <span class="tag">granted</span> = assigned here. Only granted mappings can be removed from this page.</p>
     </div>
 
     <div class="card">
       <h2>Systems <span id="scount" class="muted"></span></h2>
       <div id="systems"></div>
+      <p class="legend">One row per physical machine (grouped by hardware id). Add a user to grant access; the × removes a granted mapping.</p>
+    </div>
+
+    <div class="card">
+      <h2>Activity <span id="acount" class="muted"></span></h2>
+      <div id="audit"></div>
     </div>
   </div>
 </div>
@@ -89,6 +106,9 @@ function base(){ const b = $('base').value.trim().replace(/\/+$/,''); return b |
 function key(){ return sessionStorage.getItem('as_admin_key') || ''; }
 function setMsg(el, text, kind){ el.textContent = text||''; el.className = 'msg' + (kind?(' '+kind):''); }
 function when(ts){ if(!ts) return ''; const d=new Date(ts); return isNaN(d)?'':d.toLocaleString(); }
+function ago(ts){ if(!ts) return ''; const s=Math.round((Date.now()-ts)/1000); if(s<60)return s+'s ago'; const m=Math.round(s/60); if(m<60)return m+'m ago'; const h=Math.round(m/60); if(h<24)return h+'h ago'; return Math.round(h/24)+'d ago'; }
+
+let STATE = { users: [], machines: [], grants: {} };
 
 async function api(path, opts){
   opts = opts||{};
@@ -100,45 +120,107 @@ async function api(path, opts){
   return j;
 }
 
-function sysChip(d){
-  return '<span class="chip"><span class="dot'+(d.online?' on':'')+'"></span>'+esc(d.name||d.id)+'</span>';
+// collapse host-entries (one per username) into one row per physical machine (uid)
+function groupByUid(systems){
+  const m = new Map();
+  for(const d of systems){
+    const k = d.uid || d.id;
+    let g = m.get(k);
+    if(!g){ g = {uid:d.uid, ids:[], name:d.name, online:false, lastSeen:0, users:new Set(), granted:new Set()}; m.set(k,g); }
+    g.ids.push(d.id); if(d.name) g.name = d.name;
+    g.online = g.online || d.online; g.lastSeen = Math.max(g.lastSeen, d.lastSeen||0);
+    (d.users||[]).forEach(u=>g.users.add(u)); (d.granted||[]).forEach(u=>g.granted.add(u));
+  }
+  return [...m.values()].map(g=>({uid:g.uid, ids:g.ids, name:g.name, online:g.online, lastSeen:g.lastSeen, users:[...g.users], granted:[...g.granted]}))
+    .sort((a,b)=>(b.online-a.online)||(b.lastSeen-a.lastSeen));
 }
 
-function renderUsers(users){
+function renderUsers(){
+  const users = STATE.users, machines = STATE.machines;
   $('ucount').textContent = '('+users.length+')';
   if(!users.length){ $('users').innerHTML = '<div class="empty">No logins yet. Create one above.</div>'; return; }
-  let h = '<table><thead><tr><th>Username</th><th>Status</th><th>Systems</th><th>Created</th><th></th></tr></thead><tbody>';
+  let h = '<table><thead><tr><th>Username</th><th>Status</th><th>Systems</th><th></th></tr></thead><tbody>';
   for(const u of users){
-    const sys = (u.devices&&u.devices.length) ? u.devices.map(sysChip).join('') : '<span class="muted">none mapped</span>';
+    const devs = u.devices||[];
+    let sys = devs.map(d=>{
+      const granted = d.src==='grant' || d.src==='both';
+      const x = granted ? '<span class="x" data-revoke-uid="'+esc(d.uid)+'" data-revoke-user="'+esc(u.username)+'" title="remove granted access">×</span>' : '';
+      return '<span class="chip'+(granted?' grant':'')+'"><span class="dot'+(d.online?' on':'')+'"></span>'+esc(d.name||d.id)+(d.src==='grant'?'<span class="tag">granted</span>':'')+x+'</span>';
+    }).join('');
+    if(!sys) sys = '<span class="muted">none</span>';
+    // + add system: machines this user isn't already on (advertised or granted)
+    const haveUids = new Set(devs.map(d=>d.uid));
+    const opts = machines.filter(mc=>!haveUids.has(mc.uid)).map(mc=>'<option value="'+esc(mc.uid)+'">'+esc(mc.name||mc.uid)+'</option>').join('');
+    const adder = opts ? '<div class="add"><select data-add-user="'+esc(u.username)+'"><option value="">+ add system…</option>'+opts+'</select></div>' : '';
     const status = u.mustChange ? '<span class="pill warn">needs password change</span>' : '<span class="pill ok">active</span>';
-    h += '<tr><td><strong>'+esc(u.username)+'</strong></td><td>'+status+'</td><td>'+sys+'</td><td class="muted">'+esc(when(u.created))+'</td>'
+    h += '<tr><td><strong>'+esc(u.username)+'</strong></td><td>'+status+'</td><td>'+sys+adder+'</td>'
        + '<td class="actions"><button class="ghost" data-reset="'+esc(u.username)+'">Reset pw</button>'
        + '<button class="danger" data-del="'+esc(u.username)+'">Delete</button></td></tr>';
   }
   h += '</tbody></table>';
   $('users').innerHTML = h;
-  $('users').querySelectorAll('[data-del]').forEach(b=>b.onclick=()=>delUser(b.dataset.del));
-  $('users').querySelectorAll('[data-reset]').forEach(b=>b.onclick=()=>resetUser(b.dataset.reset));
+  wireUsers();
 }
 
-function renderSystems(systems){
-  $('scount').textContent = '('+systems.length+')';
-  if(!systems.length){ $('systems').innerHTML = '<div class="empty">No systems have reported in yet.</div>'; return; }
-  let h = '<table><thead><tr><th>System</th><th>State</th><th>Device ID</th><th>Mapped logins</th><th>Last seen</th></tr></thead><tbody>';
-  for(const d of systems){
-    const users = (d.users&&d.users.length) ? d.users.map(u=>'<span class="chip">'+esc(u)+'</span>').join('') : '<span class="muted">unmapped</span>';
-    const state = '<span class="chip"><span class="dot'+(d.online?' on':'')+'"></span>'+(d.online?'online':'offline')+'</span>';
-    h += '<tr><td><strong>'+esc(d.name||'—')+'</strong>'+(d.uid?' <span class="muted">#'+esc(d.uid)+'</span>':'')+'</td><td>'+state
-       + '</td><td class="muted"><code>'+esc(d.id)+'</code></td><td>'+users+'</td><td class="muted">'+esc(when(d.lastSeen))+'</td></tr>';
+function renderSystems(){
+  const machines = STATE.machines, users = STATE.users;
+  $('scount').textContent = '('+machines.length+')';
+  if(!machines.length){ $('systems').innerHTML = '<div class="empty">No systems have reported in yet.</div>'; return; }
+  let h = '<table><thead><tr><th>System</th><th>State</th><th>Users</th><th>Last seen</th></tr></thead><tbody>';
+  for(const m of machines){
+    const adv = m.users.map(u=>'<span class="chip">'+esc(u)+'</span>').join('');
+    const grt = m.granted.map(u=>'<span class="chip grant">'+esc(u)+'<span class="tag">granted</span><span class="x" data-revoke-uid="'+esc(m.uid)+'" data-revoke-user="'+esc(u)+'" title="remove granted access">×</span></span>').join('');
+    const have = new Set([...m.users, ...m.granted]);
+    const opts = users.filter(u=>!have.has(u.username)).map(u=>'<option value="'+esc(u.username)+'">'+esc(u.username)+'</option>').join('');
+    const adder = opts ? '<div class="add"><select data-add-system="'+esc(m.uid)+'"><option value="">+ add user…</option>'+opts+'</select></div>' : '';
+    const both = (adv||grt) ? adv+grt : '<span class="muted">none</span>';
+    const state = '<span class="chip"><span class="dot'+(m.online?' on':'')+'"></span>'+(m.online?'online':'offline')+'</span>';
+    h += '<tr><td><strong>'+esc(m.name||'—')+'</strong><div class="muted" style="font-size:11px">uid '+esc(m.uid||'?')+'</div></td><td>'+state
+       + '</td><td>'+both+adder+'</td><td class="muted">'+esc(ago(m.lastSeen))+'</td></tr>';
   }
   h += '</tbody></table>';
   $('systems').innerHTML = h;
+  wireSystems();
+}
+
+function renderAudit(events){
+  $('acount').textContent = '('+events.length+')';
+  if(!events.length){ $('audit').innerHTML = '<div class="empty">No activity recorded yet.</div>'; return; }
+  let h = '<table><thead><tr><th>When</th><th>Event</th><th>User</th><th>System</th><th>From</th></tr></thead><tbody>';
+  for(const e of events.slice(0,100)){
+    let ev = e.ev==='connect' ? '<span class="pill ok">connect</span>'
+           : e.ev==='login' ? (e.ok===false?'<span class="pill warn">login failed</span>':'<span class="pill">login</span>') : esc(e.ev);
+    h += '<tr><td class="muted" title="'+esc(when(e.t))+'">'+esc(ago(e.t))+'</td><td>'+ev+'</td><td>'+esc(e.user||'')+'</td><td>'+esc(e.name||'')+'</td><td class="muted">'+esc(e.ip||'')+'</td></tr>';
+  }
+  h += '</tbody></table>';
+  $('audit').innerHTML = h;
+}
+
+function wireUsers(){
+  $('users').querySelectorAll('[data-del]').forEach(b=>b.onclick=()=>delUser(b.dataset.del));
+  $('users').querySelectorAll('[data-reset]').forEach(b=>b.onclick=()=>resetUser(b.dataset.reset));
+  $('users').querySelectorAll('[data-revoke-uid]').forEach(x=>x.onclick=()=>revoke(x.dataset.revokeUid, x.dataset.revokeUser));
+  $('users').querySelectorAll('[data-add-user]').forEach(s=>s.onchange=()=>{ if(s.value) grant(s.value, s.dataset.addUser); });
+}
+function wireSystems(){
+  $('systems').querySelectorAll('[data-revoke-uid]').forEach(x=>x.onclick=()=>revoke(x.dataset.revokeUid, x.dataset.revokeUser));
+  $('systems').querySelectorAll('[data-add-system]').forEach(s=>s.onchange=()=>{ if(s.value) grant(s.dataset.addSystem, s.value); });
 }
 
 async function refresh(){
-  const [u, s] = await Promise.all([ api('/admin/users'), api('/admin/systems') ]);
-  renderUsers(u.users||[]);
-  renderSystems(s.systems||[]);
+  const [u, s, a] = await Promise.all([ api('/admin/users'), api('/admin/systems'), api('/admin/audit?limit=200').catch(()=>({events:[]})) ]);
+  STATE.users = u.users||[];
+  STATE.machines = groupByUid(s.systems||[]);
+  renderUsers(); renderSystems(); renderAudit(a.events||[]);
+}
+
+async function grant(uid, username){
+  try{ await api('/admin/grant',{method:'POST', body:{username, uid}}); await refresh(); }
+  catch(e){ alert('Grant failed: '+e.message); }
+}
+async function revoke(uid, username){
+  try{ await api('/admin/grant',{method:'DELETE', body:{username, uid}}); await refresh(); }
+  catch(e){ alert('Remove failed: '+e.message); }
 }
 
 async function connect(){
@@ -148,12 +230,11 @@ async function connect(){
   $('load').disabled = true;
   try{
     await refresh();
-    $('gate').classList.add('hide'); $('panel').classList.remove('hide'); $('logout').classList.remove('hide');
+    $('gate').classList.add('hide'); $('panel').classList.remove('hide');
+    $('logout').classList.remove('hide'); $('refresh').classList.remove('hide');
     $('key').value='';
-  }catch(e){
-    sessionStorage.removeItem('as_admin_key');
-    alert('Could not connect: '+e.message);
-  }finally{ $('load').disabled = false; }
+  }catch(e){ sessionStorage.removeItem('as_admin_key'); alert('Could not connect: '+e.message); }
+  finally{ $('load').disabled = false; }
 }
 
 async function createUser(){
@@ -163,8 +244,7 @@ async function createUser(){
   try{
     const r = await api('/admin/users', {method:'POST', body:{username:name}});
     setMsg($('createmsg'), 'Created "'+r.username+'" — default password: '+r.defaultPassword, 'ok');
-    $('newuser').value='';
-    await refresh();
+    $('newuser').value=''; await refresh();
   }catch(e){ setMsg($('createmsg'), e.message, 'err'); }
   finally{ $('create').disabled = false; }
 }
@@ -174,7 +254,6 @@ async function delUser(name){
   try{ await api('/admin/users',{method:'DELETE', body:{username:name}}); await refresh(); }
   catch(e){ alert('Delete failed: '+e.message); }
 }
-
 async function resetUser(name){
   if(!confirm('Reset "'+name+'" to the default password? They must change it on next sign-in.')) return;
   try{ const r = await api('/admin/users',{method:'POST', body:{username:name}}); alert('Reset. Default password: '+r.defaultPassword); await refresh(); }
@@ -182,11 +261,11 @@ async function resetUser(name){
 }
 
 $('load').onclick = connect;
+$('refresh').onclick = ()=>refresh().catch(e=>alert(e.message));
 $('create').onclick = createUser;
 $('logout').onclick = ()=>{ sessionStorage.removeItem('as_admin_key'); location.reload(); };
 $('key').addEventListener('keydown', e=>{ if(e.key==='Enter') connect(); });
 $('newuser').addEventListener('keydown', e=>{ if(e.key==='Enter') createUser(); });
-// auto-connect if a key is already held for this tab
 if(key()) connect();
 </script>
 </body>
