@@ -565,6 +565,7 @@ function start(opts) {
             res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
             return res.end(JSON.stringify({ id: deviceId(cfg), key: '', fps: cfg.fps, allowControl: cfg.allowControl !== false, approveDevices: cfg.approveDevices === true,
                 forceRelay: !!cfg.forceRelay, requireLogin: cfg.requireLogin === true, authPubKey,
+                allowAdminRequests: cfg.allowAdminRequests !== false && process.platform === 'win32',
                 signaling: sigs, iceServers: parseIceServers(cfg.turn).concat(DEFAULT_ICE) }));
         }
         res.writeHead(404); res.end();
@@ -597,6 +598,13 @@ function start(opts) {
                 if (process.platform === 'win32') { try { spawnSync('rundll32.exe', ['user32.dll,LockWorkStation'], { stdio: 'ignore' }); } catch (e) {} }
                 else if (process.platform === 'darwin') { try { spawnSync('pmset', ['displaysleepnow'], { stdio: 'ignore' }); } catch (e) {} }
                 else log('lock not supported on this OS yet');
+            }
+            else if (m.kind === 'command' && m.action === 'request-admin') {
+                // Elevation BROKER: a connected operator asks for admin. The host grants it LOCALLY —
+                // via the host's own Windows UAC consent (or, if already elevated, immediately). The
+                // admin password is entered at the host and never crosses the connection. Every request
+                // is logged. A host can refuse with: aerosync-host config allowAdminRequests off.
+                handleAdminRequest(ws);
             }
         });
         const ping = setInterval(() => { try { ws.ping(); lastBridge = Date.now(); } catch (e) {} }, 15000);
@@ -665,6 +673,23 @@ function start(opts) {
     setInterval(() => {
         if (browser && Date.now() - lastBridge > 90000) { log('host page not responding, restarting browser'); try { browser.kill(); } catch (e) {} }
     }, 15000);
+
+    // Apply `set-user` live: if the primary username (and thus the device/peer id) changed in the
+    // config file, sync it into memory and relaunch the capture page so it re-registers its PeerJS
+    // peer under the new id. (add-user changes only extra names, not the primary id, so it won't fire.)
+    let servingId = deviceId(cfg);
+    const idWatch = setInterval(() => {
+        if (stopping) return;
+        const fresh = loadConfig(); if (!fresh) return;
+        const newId = deviceId(fresh);
+        if (newId !== servingId) {
+            log(`primary username changed — re-registering as ${newId} (was ${servingId}); no restart needed`);
+            cfg.username = fresh.username; cfg.usernames = fresh.usernames; cfg.id = fresh.id;
+            servingId = newId;
+            try { browser && browser.kill(); } catch (e) {}   // relaunch reloads /config and makes a new peer
+        }
+    }, 5000);
+    if (idWatch.unref) idWatch.unref();
 
     let portTries = 0;
     server.on('error', e => {
@@ -827,6 +852,23 @@ function unelevateApply() {
         writeResult('ok');
     } catch (e) { writeResult('error: ' + e.message); }
 }
+// Elevation broker: handle a connected operator's admin request. Consent/credential stays on the host.
+function handleAdminRequest(ws) {
+    const cfg = loadConfig() || {};
+    const reply = (ok, state, msg) => { try { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ kind: 'admin-result', ok, state, msg })); } catch (e) {} };
+    if (process.platform !== 'win32') { log('host: admin elevation requested — admin mode is Windows-only for now'); return reply(false, 'unsupported', 'Admin mode is Windows-only'); }
+    if (cfg.allowAdminRequests === false) { log('host: admin elevation requested — but it is turned off on this host (config allowAdminRequests off)'); return reply(false, 'disabled', 'Admin requests are turned off on this host'); }
+    if (isElevated()) { log('host: admin elevation requested — already running as administrator'); return reply(true, 'already-admin', 'Host already runs as administrator; admin apps are controllable'); }
+    log('host: admin elevation requested by a connected operator — showing the local Windows permission prompt (password stays on this PC)');
+    try {
+        // Fire the elevate flow DETACHED. Windows shows its UAC consent ON THE HOST; the local person
+        // approves there. Nothing admin crosses the wire. On approval the host restarts elevated.
+        const args = PKG ? ['elevate'] : [__filename, 'elevate'];
+        const child = spawn(process.execPath, args, { detached: true, stdio: 'ignore', windowsHide: false });
+        child.unref();
+        reply(true, 'prompting', 'A Windows permission prompt is showing on the host. After it is approved, reconnect for admin control.');
+    } catch (e) { log('host: could not start elevation: ' + e.message); reply(false, 'error', e.message); }
+}
 // Run the admin step: if we already hold admin, do it directly (no prompt); otherwise relaunch elevated
 // and wait for the elevated copy to drop its result file.
 function runAdminStep(name, apply) {
@@ -880,6 +922,7 @@ function help() {
                                        localPriority (off = don't pause remote control while someone uses this PC)
                                        requireLogin (on = only people logged in to the portal can connect)
                                        approveDevices (on = ask on this PC before a new device can connect; default off)
+                                       allowAdminRequests (off = refuse operators' "Request admin"; default on, Windows only)
   aerosync-host set-user <name> set the primary username/email (changes the device ID)
   aerosync-host add-user <name> also appear under another username (live, no restart)
   aerosync-host remove-user <name>  stop appearing under a username
@@ -950,10 +993,10 @@ switch (cmd) {
         if (v && !parseSignaling(v)) { console.log('Could not parse that signaling server.'); process.exit(1); }
         c.signaling = v; delete c.__new; saveConfig(c); console.log('Signaling saved.'); break; }
     case 'config': { const c = ensureConfig(opts); const k = pos[1]; let v = pos.slice(2).join(' ');
-        const allowed = ['name', 'fps', 'port', 'captureSource', 'browser', 'allowControl', 'forceRelay', 'show', 'approveDevices', 'localPriority', 'requireLogin'];
+        const allowed = ['name', 'fps', 'port', 'captureSource', 'browser', 'allowControl', 'forceRelay', 'show', 'approveDevices', 'localPriority', 'requireLogin', 'allowAdminRequests'];
         if (!allowed.includes(k)) { console.log('Keys: ' + allowed.join(', ')); process.exit(1); }
         if (['fps', 'port'].includes(k)) v = parseInt(v, 10);
-        if (['allowControl', 'forceRelay', 'show', 'approveDevices', 'localPriority', 'requireLogin'].includes(k)) v = /^(1|true|on|yes)$/i.test(v);
+        if (['allowControl', 'forceRelay', 'show', 'approveDevices', 'localPriority', 'requireLogin', 'allowAdminRequests'].includes(k)) v = /^(1|true|on|yes)$/i.test(v);
         c[k] = v; delete c.__new; saveConfig(c); console.log(`${k} = ${JSON.stringify(v)}`); break; }
     case 'no-key':
     case 'new-key': console.log('Access Keys are no longer used - the username alone connects. To ask before new devices: aerosync-host config approveDevices on'); break;

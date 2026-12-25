@@ -61,6 +61,8 @@
             authedConns.forEach(c => { try { c.send({ type: 'system', action: 'control-paused' }); } catch (e) {} });
         } else if (m.kind === 'approved-list' && cfg && cfg.approveDevices) {
             authedConns.forEach(c => { if (!m.fps.includes(c.__fp)) { log('access removed, disconnecting device'); dropClient(c); } });
+        } else if (m.kind === 'admin-result') {
+            authedConns.forEach(c => { try { c.send({ type: 'system', action: 'admin-result', ok: !!m.ok, state: m.state || '', msg: m.msg || '' }); } catch (e) {} });
         }
     }
     function dropClient(conn) {

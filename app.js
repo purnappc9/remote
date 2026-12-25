@@ -688,7 +688,8 @@ function initPeer(customId = null, isRetry = false) {
             connectedIdDisplay.textContent = hostIdInput.value.trim();
             isConnected = true;
             clientStatusText.textContent = 'Connected successfully.';
-            
+            { const ab = document.getElementById('admin-btn'); if (ab) ab.style.display = ''; }
+
             if ('ontouchstart' in window || navigator.maxTouchPoints > 0) {
                 document.getElementById('mobile-controls').classList.remove('hidden');
                 isTouchDevice = true;
@@ -820,6 +821,14 @@ function connectToHost(hostId, key, isAuto = false, isRelayHop = false) {
         } else if (data.action === 'capture-resumed') {
             showSessionNote('The picture is back.', 2500);
             remoteVideo.play().catch(() => {});
+        } else if (data.action === 'admin-result') {
+            const ab = document.getElementById('admin-btn');
+            if (ab) { ab.disabled = false; ab.textContent = '🛡️ Request admin'; }
+            if (data.state === 'already-admin') showSessionNote('This host already runs as administrator — admin apps are controllable.', 4000);
+            else if (data.state === 'prompting') showSessionNote('A Windows permission prompt is showing on the host. Once someone there approves it, reconnect for admin control.', 8000);
+            else if (data.state === 'disabled') showSessionNote('This host has admin requests turned off.', 4000);
+            else if (data.state === 'unsupported') showSessionNote('Admin mode is Windows-only; this host can\'t elevate.', 4000);
+            else showSessionNote(data.msg || 'Admin request could not be completed.', 4000);
         } else if (data.action === 'control-paused') {
             if (isControlEnabled) showSessionNote('Someone is using that PC. Your control is paused until they stop for 3 seconds.', 2500);
         } else if (data.action === 'approval-pending') {
@@ -956,6 +965,15 @@ disconnectBtn.addEventListener('click', () => { cancelAutoRetry(); resetUI(); })
 // LockWorkStation is callable by the logged-in user's own process. Routed as a 'command' message
 // so host.js/aerosync-host.js can tell it apart from ordinary mouse/keyboard input.
 const lockBtn = document.getElementById('lock-btn');
+const adminBtn = document.getElementById('admin-btn');
+if (adminBtn) adminBtn.addEventListener('click', () => { // works in view only too; host approves locally
+    if (isConnected && dataConnection && dataConnection.open) {
+        dataConnection.send({ type: 'command', action: 'request-admin' });
+        adminBtn.disabled = true; adminBtn.textContent = '🛡️ Requesting…';
+        showSessionNote('Asked the host for admin. Watch for a Windows permission prompt on the host — approve it there (no password is sent).', 7000);
+    }
+    adminBtn.blur();
+});
 if (lockBtn) lockBtn.addEventListener('click', () => { // works in view only too
     if (isConnected && dataConnection && dataConnection.open) dataConnection.send({ type: 'command', action: 'lock' });
 });
@@ -1022,7 +1040,8 @@ function resetUI() {
     remoteVideo.srcObject = null;
     remoteStream = null;
     isConnected = false;
-    
+    { const ab = document.getElementById('admin-btn'); if (ab) { ab.style.display = 'none'; ab.disabled = false; ab.textContent = '🛡️ Request admin'; } }
+
     if (currentMode === 'client') {
         showOverlay(clientConnectionOverlay);
         connectBtn.disabled = false;
