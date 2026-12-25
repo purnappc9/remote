@@ -221,7 +221,9 @@
         <div id="cmd-panel" class="hidden" style="position:fixed; left:12px; right:12px; bottom:12px; max-width:880px; margin:0 auto; background:#0d1117; border:1px solid #30363d; border-radius:12px; box-shadow:0 10px 36px rgba(0,0,0,0.55); z-index:9999; display:flex; flex-direction:column; overflow:hidden;">
             <div style="display:flex; align-items:center; gap:8px; padding:9px 12px; background:#161b22; border-bottom:1px solid #30363d;">
                 <span style="font-weight:500; color:#e6edf3; font-size:0.85rem;">⌨️ Run on host</span>
+                <span id="cmd-cwd" style="color:#8b949e; font-family:monospace; font-size:0.78rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:38%;"></span>
                 <span style="flex:1;"></span>
+                <button id="cmd-mode" class="secondary-btn" style="padding:4px 12px; font-size:0.8rem;" title="Switch between Admin and User mode">Admin</button>
                 <button id="cmd-help" class="secondary-btn" style="padding:4px 12px; font-size:0.8rem;">? Help</button>
                 <button id="cmd-clear" class="secondary-btn" style="padding:4px 12px; font-size:0.8rem;">Clear</button>
                 <button id="cmd-close" class="secondary-btn" style="padding:4px 12px; font-size:0.8rem;" title="Close (or press the shortcut again)" aria-label="Close command box">✕</button>

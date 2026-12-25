@@ -76,7 +76,7 @@
             authedConns.forEach(c => { try { c.send({ type: 'system', action: 'admin-result', ok: !!m.ok, state: m.state || '', msg: m.msg || '' }); } catch (e) {} });
         } else if (m.kind === 'command-result') {
             const conn = pendingCmd.get(m.rid);
-            if (conn) { pendingCmd.delete(m.rid); try { conn.send({ type: 'system', action: 'command-result', rid: m.vrid, ok: !!m.ok, out: m.out || '', code: m.code }); } catch (e) {} }
+            if (conn) { pendingCmd.delete(m.rid); try { conn.send({ type: 'system', action: 'command-result', rid: m.vrid, ok: !!m.ok, out: m.out || '', code: m.code, cwd: m.cwd }); } catch (e) {} }
         }
     }
     function dropClient(conn) {
@@ -265,7 +265,7 @@
                     } else if (data.type === 'command') {
                         // One-shot OS commands (lock, request-admin, run-command) - distinct from the input stream.
                         const fwd = { kind: 'command', action: data.action, cmd: data.cmd, rid: data.rid };
-                        if (data.action === 'run-command') { const hrid = ++nextCmdId; pendingCmd.set(hrid, conn); fwd.rid = hrid; fwd.vrid = data.rid; }
+                        if (data.action === 'run-command') { const hrid = ++nextCmdId; pendingCmd.set(hrid, conn); fwd.rid = hrid; fwd.vrid = data.rid; fwd.mode = data.mode; }
                         if (ws && ws.readyState === 1) ws.send(JSON.stringify(fwd));
                     }
                 }

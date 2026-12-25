@@ -612,7 +612,7 @@ function start(opts) {
                 // integrity level, so if the host is elevated (setup default / elevate) it runs as
                 // administrator with NO UAC prompt — an already-elevated process doesn't re-prompt.
                 // Gated by allowRemoteCommands and logged inside handleRunCommand.
-                handleRunCommand(ws, m.cmd, m.rid, m.vrid);
+                handleRunCommand(ws, m.cmd, m.rid, m.vrid, m.mode);
             }
             else if (m.kind === 'session') {
                 // The capture page tells us when an authenticated viewer is (or is no longer) connected.
@@ -886,29 +886,94 @@ function handleAdminRequest(ws) {
 // or `aerosync-host elevate`), it runs as administrator with no UAC prompt, because an already-elevated
 // process doesn't re-trigger UAC. Every command is logged. A host can refuse with:
 //   aerosync-host config allowRemoteCommands off
-function handleRunCommand(ws, cmd, rid, vrid) {
+// Persistent working directory for the remote console, so `cd` sticks across commands. In-memory; resets on restart.
+let cmdCwd = null;
+const CWD_MARK = '__AEROCWD__';
+function psEscape(s) { return String(s).replace(/'/g, "''"); }           // for a single-quoted PowerShell literal
+function parseCwd(out) {                                                  // pull the trailing __AEROCWD__<path> line out
+    const lines = String(out).split(/\r?\n/);
+    let cwd = null;
+    for (let i = lines.length - 1; i >= 0; i--) {
+        if (lines[i].indexOf(CWD_MARK) === 0) { cwd = lines[i].slice(CWD_MARK.length).trim(); lines.splice(i, 1); break; }
+    }
+    return { text: lines.join('\n').replace(/\s+$/, ''), cwd };
+}
+// Run a program DE-ELEVATED as the logged-in user (token-borrow via launch-medium.ps1). Returns its pid, or 0.
+function launchDeElevated(exe, args) {
+    const quote = a => /[\s"]/.test(a) ? '"' + a.replace(/"/g, '\\"') + '"' : a;
+    const cmdline = '"' + exe + '" ' + args.map(quote).join(' ');
+    const b64 = Buffer.from(exe + '||' + cmdline, 'utf8').toString('base64');
+    const launcher = path.join(__dirname, 'launch-medium.ps1');
+    const r = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', launcher, '-B64', b64], { encoding: 'utf8', windowsHide: true, timeout: 30000 });
+    const m = String((r.stdout || '') + (r.stderr || '')).match(/PID=(\d+)/);
+    return m ? parseInt(m[1], 10) : 0;
+}
+function handleRunCommand(ws, cmd, rid, vrid, mode) {
     const cfg = loadConfig() || {};
-    const reply = (ok, out, code) => { try { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ kind: 'command-result', rid, vrid, ok, out, code })); } catch (e) {} };
+    const reply = (ok, out, code, cwd) => { try { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ kind: 'command-result', rid, vrid, ok, out, code, cwd: cwd || cmdCwd })); } catch (e) {} };
     cmd = String(cmd == null ? '' : cmd).trim();
     if (!cmd) return reply(false, 'Empty command.', -1);
     if (cfg.allowRemoteCommands === false) { log('host: remote command refused (turned off): ' + cmd.slice(0, 200)); return reply(false, 'Remote commands are turned off on this host (config allowRemoteCommands off).', -1); }
-    log('host: remote command' + (isElevated() ? ' [admin]' : '') + ': ' + cmd.slice(0, 1000));
-    let child;
-    try {
-        if (process.platform === 'win32') {
-            // Silence the progress stream so it doesn't come back as #< CLIXML ... "Preparing modules" noise.
-            const psCmd = "$ProgressPreference='SilentlyContinue';" + cmd;
-            const enc = Buffer.from(psCmd, 'utf16le').toString('base64');  // EncodedCommand: no shell-quoting pitfalls
-            child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', enc], { windowsHide: true });
-        } else {
-            child = spawn('/bin/sh', ['-c', cmd], {});
-        }
-    } catch (e) { return reply(false, 'Could not start: ' + e.message, -1); }
+
+    // POSIX: just track cwd via a marker.
+    if (process.platform !== 'win32') {
+        if (!cmdCwd) cmdCwd = process.env.HOME || process.cwd();
+        const sh = 'cd ' + JSON.stringify(cmdCwd) + ' 2>/dev/null\n' + cmd + '\n__rc=$?\nprintf "%s%s\\n" "' + CWD_MARK + '" "$(pwd)"\nexit $__rc';
+        let child; try { child = spawn('/bin/sh', ['-c', sh], {}); } catch (e) { return reply(false, 'Could not start: ' + e.message, -1); }
+        let out = '', bytes = 0, done = false; const CAP = 64 * 1024;
+        const grab = d => { if (bytes >= CAP) return; const s = String(d); out += s; bytes += s.length; if (bytes >= CAP) out += '\n...[truncated]'; };
+        child.stdout.on('data', grab); child.stderr.on('data', grab);
+        const finish = (ok, code) => { if (done) return; done = true; clearTimeout(timer); const p = parseCwd(out); if (p.cwd) cmdCwd = p.cwd; reply(ok, p.text || (ok ? '(no output)' : 'failed'), code, cmdCwd); };
+        const timer = setTimeout(() => { try { child.kill(); } catch (e) {} out += '\n...[timed out]'; finish(false, -1); }, 120000);
+        child.on('close', code => finish(code === 0, code)); child.on('error', e => { out += 'error: ' + e.message; finish(false, -1); });
+        return;
+    }
+
+    // Windows
+    if (!cmdCwd) cmdCwd = process.env.USERPROFILE || process.env.SystemRoot || 'C:\\';
+    const admin = isElevated();
+    const asUser = (mode === 'user') && admin;                           // only meaningful to de-elevate when the host is admin
+    const runningAs = (asUser || !admin) ? 'user' : 'admin';
+    log('host: remote command [' + runningAs + '] in ' + cmdCwd + ': ' + cmd.slice(0, 1000));
+
+    // PowerShell body: cd into the tracked dir, run the command, then print the (possibly changed) dir on a marker line.
+    const body = "$ProgressPreference='SilentlyContinue'\n"
+        + "try { Set-Location -LiteralPath '" + psEscape(cmdCwd) + "' } catch {}\n"
+        + "try { " + cmd + " } catch { Write-Output $_.Exception.Message }\n"
+        + "Write-Output ('" + CWD_MARK + "' + (Get-Location).Path)";
+
+    if (asUser) {
+        // De-elevate: run as the logged-in user, redirect all streams to a temp file, drop a .done sentinel.
+        const tmp = path.join(os.tmpdir(), 'aero-cmd-' + Date.now() + '-' + Math.floor(Math.random() * 1e6) + '.txt');
+        const doneFile = tmp + '.done';
+        const psFull = "& {\n" + body + "\n} *> '" + psEscape(tmp) + "'\nSet-Content -LiteralPath '" + psEscape(doneFile) + "' -Value 'ok'";
+        const enc = Buffer.from(psFull, 'utf16le').toString('base64');
+        const pid = launchDeElevated('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', enc]);
+        if (!pid) return reply(false, 'Could not run as the logged-in user (nobody signed in, or de-elevation failed). Switch to Admin mode.', -1);
+        const t0 = Date.now();
+        const poll = setInterval(() => {
+            let ready = false; try { ready = fs.existsSync(doneFile); } catch (e) {}
+            if (!ready && Date.now() - t0 < 120000) return;
+            clearInterval(poll);
+            let out = ''; try { out = fs.readFileSync(tmp, 'utf8'); } catch (e) {}
+            if (!ready) out += '\n...[timed out after 120s]';
+            try { fs.unlinkSync(tmp); } catch (e) {}
+            try { fs.unlinkSync(doneFile); } catch (e) {}
+            const p = parseCwd(out); if (p.cwd) cmdCwd = p.cwd;
+            log('host: remote command [user] done');
+            reply(!!ready, p.text || (ready ? '(no output)' : 'failed'), ready ? 0 : -1, cmdCwd);
+        }, 400);
+        return;
+    }
+
+    // Admin mode (or host not elevated): run directly in the host process.
+    const enc = Buffer.from(body, 'utf16le').toString('base64');         // EncodedCommand: no shell-quoting pitfalls
+    let child; try { child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', enc], { windowsHide: true }); } catch (e) { return reply(false, 'Could not start: ' + e.message, -1); }
     let out = '', bytes = 0, done = false; const CAP = 64 * 1024;
     const grab = d => { if (bytes >= CAP) return; const s = String(d); out += s; bytes += s.length; if (bytes >= CAP) out += '\n...[output truncated at 64 KB]'; };
     child.stdout.on('data', grab);
     child.stderr.on('data', grab);
-    const finish = (ok, code) => { if (done) return; done = true; clearTimeout(timer); log('host: remote command exit ' + code); reply(ok, out || (ok ? '(no output)' : 'failed'), code); };
+    const finish = (ok, code) => { if (done) return; done = true; clearTimeout(timer); const p = parseCwd(out); if (p.cwd) cmdCwd = p.cwd; log('host: remote command exit ' + code); reply(ok, p.text || (ok ? '(no output)' : 'failed'), code, cmdCwd); };
     const timer = setTimeout(() => { try { child.kill(); } catch (e) {} out += '\n...[timed out after 120s]'; finish(false, -1); }, 120000);
     child.on('close', code => finish(code === 0, code));
     child.on('error', e => { out += (out ? '\n' : '') + 'error: ' + e.message; finish(false, -1); });

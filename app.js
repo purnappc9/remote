@@ -303,7 +303,7 @@ const hostStatusText = document.getElementById('host-status-text');
 let peer = null;
 let dataConnection = null;
 let isControlEnabled = false; // view only until "Take control" is clicked
-let cmdEnabled = false, cmdRid = 0; // remote command box: host allowed it? / request counter
+let cmdEnabled = false, cmdRid = 0, cmdMode = 'admin'; // remote command box: host allowed it? / request counter / admin|user
 let currentMode = 'none'; // 'client' | 'host'
 let localStream = null;
 let remoteStream = null;
@@ -993,6 +993,8 @@ const cmdOutput = document.getElementById('cmd-output');
 const cmdClear = document.getElementById('cmd-clear');
 const cmdClose = document.getElementById('cmd-close');
 const cmdHelp = document.getElementById('cmd-help');
+const cmdModeBtn = document.getElementById('cmd-mode');
+const cmdCwdEl = document.getElementById('cmd-cwd');
 function showCmdHelp() {
     appendCmd([
         'Commands run on the host as its account — admin (no UAC) if the host is elevated.',
@@ -1011,6 +1013,7 @@ function showCmdHelp() {
 function appendCmd(text) { if (cmdOutput) { cmdOutput.textContent += text; cmdOutput.scrollTop = cmdOutput.scrollHeight; } }
 function renderCmdResult(data) {
     if (cmdRun) cmdRun.disabled = false;
+    if (data.cwd && cmdCwdEl) cmdCwdEl.textContent = data.cwd;
     const tag = data.ok ? '' : '[exit ' + (data.code != null ? data.code : '?') + '] ';
     appendCmd(tag + (data.out || '') + '\n');
 }
@@ -1019,7 +1022,7 @@ function sendCmd() {
     if (!v || !isConnected || !dataConnection || !dataConnection.open) return;
     if (v === 'help' || v === '?') { appendCmd('$ ' + v + '\n'); showCmdHelp(); if (cmdInput) cmdInput.value = ''; return; }
     appendCmd('$ ' + v + '\n');
-    dataConnection.send({ type: 'command', action: 'run-command', cmd: v, rid: ++cmdRid });
+    dataConnection.send({ type: 'command', action: 'run-command', cmd: v, rid: ++cmdRid, mode: cmdMode });
     if (cmdInput) cmdInput.value = '';
     if (cmdRun) cmdRun.disabled = true;
 }
@@ -1042,6 +1045,13 @@ if (cmdInput) cmdInput.addEventListener('keydown', (e) => { if (e.key === 'Enter
 if (cmdClear) cmdClear.addEventListener('click', () => { if (cmdOutput) cmdOutput.textContent = ''; if (cmdInput) cmdInput.focus(); });
 if (cmdClose) cmdClose.addEventListener('click', () => { if (cmdPanel) cmdPanel.classList.add('hidden'); });
 if (cmdHelp) cmdHelp.addEventListener('click', showCmdHelp);
+if (cmdModeBtn) cmdModeBtn.addEventListener('click', () => {
+    cmdMode = cmdMode === 'admin' ? 'user' : 'admin';
+    cmdModeBtn.textContent = cmdMode === 'admin' ? 'Admin' : 'User';
+    cmdModeBtn.title = cmdMode === 'admin'
+        ? 'Running as administrator — click to run as the logged-in user'
+        : 'Running as the logged-in user — click to run as administrator';
+});
 // Mobile reveal: phones have no key chord, so long-press (~0.7s) the top bar toggles the console.
 // On the top bar (not the video) so it never clashes with touch control. Still gated on the host allowing it.
 (function () {
@@ -1126,10 +1136,12 @@ function resetUI() {
     remoteStream = null;
     isConnected = false;
     { const ab = document.getElementById('admin-btn'); if (ab) { ab.style.display = 'none'; ab.disabled = false; ab.textContent = '🛡️ Request admin'; } }
-    { cmdEnabled = false;
+    { cmdEnabled = false; cmdMode = 'admin';
       const cp = document.getElementById('cmd-panel'); if (cp) cp.classList.add('hidden');
       const co = document.getElementById('cmd-output'); if (co) co.textContent = '';
-      const cr = document.getElementById('cmd-run'); if (cr) cr.disabled = false; }
+      const cr = document.getElementById('cmd-run'); if (cr) cr.disabled = false;
+      const cm = document.getElementById('cmd-mode'); if (cm) cm.textContent = 'Admin';
+      const cw = document.getElementById('cmd-cwd'); if (cw) cw.textContent = ''; }
 
     if (currentMode === 'client') {
         showOverlay(clientConnectionOverlay);
