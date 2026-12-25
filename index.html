@@ -239,8 +239,8 @@
             <div id="mobile-controls" class="hidden">
                 <button id="mobile-keyboard-btn" class="glass floating-btn" title="Device keyboard — type text">⌨️</button>
                 <button id="mobile-mode-btn" class="glass floating-btn" title="Switch touch mode (tap-screen / trackpad)">🖱️</button>
-                <button id="mobile-winkeys-btn" class="glass floating-btn" title="Windows keys — Ctrl, Alt, Win, arrows, Esc, Del">⊞</button>
-                <div id="winkeys-bar" class="glass hidden" style="position:absolute; left:8px; right:8px; bottom:72px; display:flex; flex-wrap:wrap; gap:6px; justify-content:center; padding:8px; border-radius:10px; z-index:40;">
+                <button id="mobile-winkeys-btn" title="Windows keys — Ctrl, Alt, Win, arrows, Esc, Del">⊞</button>
+                <div id="winkeys-bar" class="hidden">
                     <button data-k="Escape">Esc</button>
                     <button data-k="Tab">Tab</button>
                     <button data-mod="Control">Ctrl</button>
@@ -254,10 +254,6 @@
                     <button data-k="Delete">Del</button>
                     <button data-k="Enter">Enter</button>
                 </div>
-                <style>
-                #winkeys-bar button { background: rgba(255,255,255,0.14); color:#e6edf3; border:1px solid rgba(255,255,255,0.2); border-radius:8px; padding:8px 12px; font-size:0.85rem; min-width:42px; }
-                #winkeys-bar button.mod-on { background:#2ea043; border-color:#2ea043; color:#fff; }
-                </style>
 
                 <div class="trackpad-panel glass" id="trackpad-panel">
                     <div id="drag-handle">

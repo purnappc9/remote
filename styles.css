@@ -418,8 +418,9 @@ video {
 }
 
 #mobile-mode-btn { left: 80px !important; }
+#mobile-winkeys-btn { left: 140px !important; }
 
-#mobile-keyboard-btn, #mobile-mode-btn {
+#mobile-keyboard-btn, #mobile-mode-btn, #mobile-winkeys-btn {
     position: absolute;
     left: 20px;
     bottom: 20px;
@@ -444,6 +445,36 @@ video {
     background: rgba(255, 255, 255, 0.2);
     transform: scale(0.95);
 }
+
+/* Windows-keys bar (mobile): special keys phones lack. Solid panel so it reads clearly over the video. */
+#winkeys-bar {
+    position: absolute;
+    left: 10px;
+    right: 10px;
+    bottom: 82px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    justify-content: center;
+    padding: 10px;
+    background: rgba(13, 17, 23, 0.94);
+    border: 1px solid rgba(255,255,255,0.15);
+    border-radius: 12px;
+    pointer-events: auto;
+    z-index: 110;
+}
+#winkeys-bar.hidden { display: none; }
+#winkeys-bar button {
+    background: rgba(255,255,255,0.14);
+    color: #e6edf3;
+    border: 1px solid rgba(255,255,255,0.22);
+    border-radius: 8px;
+    padding: 10px 14px;
+    font-size: 0.9rem;
+    min-width: 46px;
+    cursor: pointer;
+}
+#winkeys-bar button.mod-on { background: #2ea043; border-color: #2ea043; color: #fff; }
 
 #resize-handle {
     position: absolute;
