@@ -218,12 +218,18 @@
         </div>
         
         <div id="session-note" class="hidden" role="status"></div>
-        <div id="cmd-panel" class="hidden" style="margin:8px; padding:10px; background:rgba(0,0,0,0.45); border-radius:8px;">
-            <div style="display:flex; gap:6px; align-items:center;">
-                <input id="cmd-input" type="text" placeholder="Command to run on the host — e.g. whoami" autocomplete="off" autocapitalize="off" spellcheck="false" style="flex:1; padding:6px 8px; border-radius:6px; border:1px solid #30363d; background:#0d1117; color:#e6edf3; font-family:monospace;">
-                <button id="cmd-run" class="secondary-btn">Run</button>
+        <div id="cmd-panel" class="hidden" style="position:fixed; left:12px; right:12px; bottom:12px; max-width:880px; margin:0 auto; background:#0d1117; border:1px solid #30363d; border-radius:12px; box-shadow:0 10px 36px rgba(0,0,0,0.55); z-index:9999; display:flex; flex-direction:column; overflow:hidden;">
+            <div style="display:flex; align-items:center; gap:8px; padding:9px 12px; background:#161b22; border-bottom:1px solid #30363d;">
+                <span style="font-weight:500; color:#e6edf3; font-size:0.85rem;">⌨️ Run on host</span>
+                <span style="flex:1;"></span>
+                <button id="cmd-clear" class="secondary-btn" style="padding:4px 12px; font-size:0.8rem;">Clear</button>
+                <button id="cmd-close" class="secondary-btn" style="padding:4px 12px; font-size:0.8rem;" title="Close (or press the shortcut again)" aria-label="Close command box">✕</button>
             </div>
-            <pre id="cmd-output" style="margin:8px 0 0; max-height:180px; overflow:auto; white-space:pre-wrap; word-break:break-word; font-size:0.8rem; color:#adbac7;"></pre>
+            <pre id="cmd-output" style="margin:0; padding:12px; max-height:42vh; min-height:84px; overflow:auto; white-space:pre-wrap; word-break:break-word; font-size:0.82rem; line-height:1.5; color:#adbac7; background:#0d1117;"></pre>
+            <div style="display:flex; gap:8px; padding:10px 12px; border-top:1px solid #30363d; background:#161b22;">
+                <input id="cmd-input" type="text" placeholder="Command to run on the host — e.g. whoami" autocomplete="off" autocapitalize="off" spellcheck="false" style="flex:1; padding:9px 11px; border-radius:8px; border:1px solid #30363d; background:#0d1117; color:#e6edf3; font-family:monospace; font-size:0.85rem;">
+                <button id="cmd-run" class="secondary-btn" style="padding:9px 18px;">Run</button>
+            </div>
         </div>
         <div class="video-wrapper" id="video-wrapper">
             <video id="remote-video" autoplay playsinline></video>

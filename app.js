@@ -990,6 +990,8 @@ const cmdPanel = document.getElementById('cmd-panel');
 const cmdInput = document.getElementById('cmd-input');
 const cmdRun = document.getElementById('cmd-run');
 const cmdOutput = document.getElementById('cmd-output');
+const cmdClear = document.getElementById('cmd-clear');
+const cmdClose = document.getElementById('cmd-close');
 function appendCmd(text) { if (cmdOutput) { cmdOutput.textContent += text; cmdOutput.scrollTop = cmdOutput.scrollHeight; } }
 function renderCmdResult(data) {
     if (cmdRun) cmdRun.disabled = false;
@@ -1020,6 +1022,8 @@ window.addEventListener('keydown', (e) => {
 }, true);
 if (cmdRun) cmdRun.addEventListener('click', sendCmd);
 if (cmdInput) cmdInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); sendCmd(); } });
+if (cmdClear) cmdClear.addEventListener('click', () => { if (cmdOutput) cmdOutput.textContent = ''; if (cmdInput) cmdInput.focus(); });
+if (cmdClose) cmdClose.addEventListener('click', () => { if (cmdPanel) cmdPanel.classList.add('hidden'); });
 
 // ---- Fullscreen + Keyboard Lock: lets Alt+Tab, Alt+F4, the Windows key, etc. reach the remote
 // system instead of being caught by the local browser/OS. Keyboard Lock only works in Chromium
