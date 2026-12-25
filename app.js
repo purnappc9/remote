@@ -1042,6 +1042,26 @@ if (cmdInput) cmdInput.addEventListener('keydown', (e) => { if (e.key === 'Enter
 if (cmdClear) cmdClear.addEventListener('click', () => { if (cmdOutput) cmdOutput.textContent = ''; if (cmdInput) cmdInput.focus(); });
 if (cmdClose) cmdClose.addEventListener('click', () => { if (cmdPanel) cmdPanel.classList.add('hidden'); });
 if (cmdHelp) cmdHelp.addEventListener('click', showCmdHelp);
+// Mobile reveal: phones have no key chord, so long-press (~0.7s) the top bar toggles the console.
+// On the top bar (not the video) so it never clashes with touch control. Still gated on the host allowing it.
+(function () {
+    const bar = document.querySelector('.top-bar');
+    if (!bar) return;
+    let t = null;
+    const cancel = () => { if (t) { clearTimeout(t); t = null; } };
+    bar.addEventListener('touchstart', () => {
+        cancel();
+        t = setTimeout(() => {
+            t = null;
+            if (!cmdEnabled || !isConnected) return;
+            if (cmdPanel) cmdPanel.classList.toggle('hidden');
+            if (cmdInput && cmdPanel && !cmdPanel.classList.contains('hidden')) cmdInput.focus();
+        }, 700);
+    }, { passive: true });
+    bar.addEventListener('touchend', cancel);
+    bar.addEventListener('touchmove', cancel, { passive: true });
+    bar.addEventListener('touchcancel', cancel);
+})();
 
 // ---- Fullscreen + Keyboard Lock: lets Alt+Tab, Alt+F4, the Windows key, etc. reach the remote
 // system instead of being caught by the local browser/OS. Keyboard Lock only works in Chromium
