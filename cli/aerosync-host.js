@@ -906,7 +906,8 @@ function help() {
     console.log(`aerosync-host ${VERSION} - headless AeroSync host
 
   aerosync-host                 start the host in this window (first run registers this PC)
-  aerosync-host setup <name>    one-shot install: set the username + autostart + run in background
+  aerosync-host setup <name>    one-shot install: username + admin mode (one UAC) + autostart + run
+                                (add --no-admin to skip admin and set up in normal mode)
   aerosync-host info            show username, UID and ID
   aerosync-host bg              start in the background
   aerosync-host stop            stop the background host
@@ -946,6 +947,7 @@ function parseArgs(argv) {
         else if (a === '--elevated') opts.elevated = true;
         else if (a === '--do') opts.do = true;
         else if (a === '--no-key') opts.noKey = true;
+        else if (a === '--no-admin') opts.noAdmin = true;
         else if (a === '-h' || a === '--help') pos.unshift('help');
         else if (a === '-v' || a === '--version') pos.unshift('version');
         else pos.push(a);
@@ -963,10 +965,21 @@ switch (cmd) {
         if (setupUser) { const nid = aeroId(setupUser); if (nid) { c.username = setupUser; c.id = nid; c.usernames = [setupUser]; delete c.__new; saveConfig(c); } }
         if (opts.name && c.name !== opts.name) { c.name = opts.name.slice(0, 40); delete c.__new; saveConfig(c); }
         printInfo(c);
-        autostart(true);
-        stop();
-        background();
-        console.log('Done. On any device, open the web client and type the username above to connect.');
+        // Admin mode is ON by default on Windows (so the host can control admin apps). One UAC
+        // approval at setup; the scheduled task keeps it elevated at every sign-in afterward.
+        // Opt out with: aerosync-host setup <name> --no-admin
+        if (process.platform === 'win32' && !opts.noAdmin) {
+            console.log('\nSetting up admin mode so this host can control administrator apps.');
+            console.log('A Windows permission prompt will appear - click Yes (one time).');
+            elevate();   // triggers the one UAC, registers the elevated autostart, starts elevated
+            console.log('Done. On any device, open the web client and type the username above to connect.');
+        } else {
+            autostart(true);
+            stop();
+            background();
+            console.log('Done (normal mode). On any device, open the web client and type the username above to connect.');
+            if (process.platform === 'win32') console.log('Tip: run "aerosync-host elevate" later to add admin-app control.');
+        }
         break;
     }
     case 'info': printInfo(ensureConfig(opts)); break;
