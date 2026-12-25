@@ -1516,29 +1516,68 @@ function toggleMobileKeyboard() {
     hiddenKeyboardInput.click();
 }
 
-// Capture typing from the hidden mobile input box
-hiddenKeyboardInput.addEventListener('input', (e) => {
+// Sticky modifiers from the Windows-keys bar: tapping Ctrl/Alt/Win/Shift there "sticks" it, so the next
+// key tap (from the bar OR the device keyboard) is sent with those modifiers held — e.g. stick Ctrl, type c = Ctrl+C.
+const stuckMods = new Set();
+function clearStuckMods() {
+    stuckMods.clear();
+    document.querySelectorAll('#winkeys-bar [data-mod]').forEach(b => b.classList.remove('mod-on'));
+}
+// Send one key tap (down then up) to the host, wrapped in any stuck modifiers.
+function sendKeyTap(key) {
+    const mods = Array.from(stuckMods);
+    mods.forEach(m => sendControl('keyboard', { type: 'down', key: m }));
+    sendControl('keyboard', { type: 'down', key });
+    setTimeout(() => {
+        sendControl('keyboard', { type: 'up', key });
+        mods.forEach(m => sendControl('keyboard', { type: 'up', key: m }));
+    }, 20);
+    if (mods.length) clearStuckMods();
+}
+
+// Mobile text entry: drive it off beforeinput's inputType, not the box's value. Virtual keyboards don't
+// fire a reliable Backspace/Delete keydown, and the old code sent "the last character still in the box"
+// on every change — so a Backspace re-sent whatever letter was now last (the random wrong letters). inputType
+// tells us exactly what happened: insert text, delete back/forward, or newline.
+hiddenKeyboardInput.addEventListener('beforeinput', (e) => {
     if (!isConnected) return;
-    
-    // Check if the input value decreased in length (meaning backspace was pressed)
-    // Mobile keyboards often don't send reliable keydown events for Backspace, 
-    // but the 'input' event fires and the value gets shorter.
-    // To keep it simple, we just send standard characters typed.
-    
-    const val = hiddenKeyboardInput.value;
-    if (val.length > 0) {
-        const char = val.charAt(val.length - 1);
-        sendControl('keyboard', { type: 'down', key: char });
-        setTimeout(() => sendControl('keyboard', { type: 'up', key: char }), 20);
+    const it = e.inputType || '';
+    if (it === 'deleteContentBackward') sendKeyTap('Backspace');
+    else if (it === 'deleteContentForward') sendKeyTap('Delete');
+    else if (it === 'insertLineBreak' || it === 'insertParagraph') sendKeyTap('Enter');
+    else if (it.indexOf('insert') === 0) {
+        const data = e.data || '';
+        for (const ch of data) sendKeyTap(ch);
     }
+    if (hiddenKeyboardInput.value.length > 40) hiddenKeyboardInput.value = '';  // keep the buffer from growing
 });
 
+// Non-text keys (arrows, Tab, Esc, Home/End, function keys) don't fire beforeinput — handle them here.
+// Backspace/Delete/Enter/text are owned by beforeinput above, so they're excluded to avoid double-send.
+const MOBILE_NAV_KEYS = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Tab', 'Escape', 'Home', 'End', 'PageUp', 'PageDown', 'Insert', 'F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10', 'F11', 'F12'];
 hiddenKeyboardInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Backspace' || e.key === 'Enter') {
-        sendControl('keyboard', { type: 'down', key: e.key });
-        setTimeout(() => sendControl('keyboard', { type: 'up', key: e.key }), 20);
-    }
+    if (!isConnected) return;
+    if (MOBILE_NAV_KEYS.indexOf(e.key) !== -1) { e.preventDefault(); sendKeyTap(e.key); }
 });
+
+// Windows-keys bar: ⊞ toggles it. Modifier buttons stick (highlight); other keys send immediately,
+// carrying any stuck modifiers (so you can stick Ctrl, then type c on the device keyboard for Ctrl+C).
+const winkeysBtn = document.getElementById('mobile-winkeys-btn');
+const winkeysBar = document.getElementById('winkeys-bar');
+if (winkeysBtn && winkeysBar) {
+    winkeysBtn.addEventListener('click', () => winkeysBar.classList.toggle('hidden'));
+    winkeysBar.querySelectorAll('button').forEach(b => {
+        b.addEventListener('click', () => {
+            if (!isConnected) return;
+            const mod = b.getAttribute('data-mod');
+            const key = b.getAttribute('data-k');
+            if (mod) {
+                if (stuckMods.has(mod)) { stuckMods.delete(mod); b.classList.remove('mod-on'); }
+                else { stuckMods.add(mod); b.classList.add('mod-on'); }
+            } else if (key) { sendKeyTap(key); }
+        });
+    });
+}
 
 
 // --- SESSION RECORDING ---
