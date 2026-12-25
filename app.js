@@ -303,6 +303,7 @@ const hostStatusText = document.getElementById('host-status-text');
 let peer = null;
 let dataConnection = null;
 let isControlEnabled = false; // view only until "Take control" is clicked
+let cmdEnabled = false, cmdRid = 0; // remote command box: host allowed it? / request counter
 let currentMode = 'none'; // 'client' | 'host'
 let localStream = null;
 let remoteStream = null;
@@ -829,6 +830,10 @@ function connectToHost(hostId, key, isAuto = false, isRelayHop = false) {
             else if (data.state === 'disabled') showSessionNote('This host has admin requests turned off.', 4000);
             else if (data.state === 'unsupported') showSessionNote('Admin mode is Windows-only; this host can\'t elevate.', 4000);
             else showSessionNote(data.msg || 'Admin request could not be completed.', 4000);
+        } else if (data.action === 'caps') {
+            cmdEnabled = !!data.remoteCommands;  // no visible button; the hidden shortcut only works when this is true
+        } else if (data.action === 'command-result') {
+            renderCmdResult(data);
         } else if (data.action === 'control-paused') {
             if (isControlEnabled) showSessionNote('Someone is using that PC. Your control is paused until they stop for 3 seconds.', 2500);
         } else if (data.action === 'approval-pending') {
@@ -978,6 +983,41 @@ if (lockBtn) lockBtn.addEventListener('click', () => { // works in view only too
     if (isConnected && dataConnection && dataConnection.open) dataConnection.send({ type: 'command', action: 'lock' });
 });
 
+// ---- Remote command box: send a command for the host to run. It runs at the host's rights, so if the
+// host is elevated (setup default) it runs as administrator with no UAC prompt. Shown only when the host
+// reports it allows remote commands (the 'caps' message). Works in view-only too.
+const cmdPanel = document.getElementById('cmd-panel');
+const cmdInput = document.getElementById('cmd-input');
+const cmdRun = document.getElementById('cmd-run');
+const cmdOutput = document.getElementById('cmd-output');
+function appendCmd(text) { if (cmdOutput) { cmdOutput.textContent += text; cmdOutput.scrollTop = cmdOutput.scrollHeight; } }
+function renderCmdResult(data) {
+    if (cmdRun) cmdRun.disabled = false;
+    const tag = data.ok ? '' : '[exit ' + (data.code != null ? data.code : '?') + '] ';
+    appendCmd(tag + (data.out || '') + '\n');
+}
+function sendCmd() {
+    const v = (cmdInput && cmdInput.value || '').trim();
+    if (!v || !isConnected || !dataConnection || !dataConnection.open) return;
+    appendCmd('$ ' + v + '\n');
+    dataConnection.send({ type: 'command', action: 'run-command', cmd: v, rid: ++cmdRid });
+    if (cmdInput) cmdInput.value = '';
+    if (cmdRun) cmdRun.disabled = true;
+}
+// Hidden by design — there is NO visible button. The command box reveals only via a shortcut the
+// operator knows (Ctrl/Cmd + Shift + `), and only when the host allows remote commands. Capture phase +
+// stopImmediatePropagation so the combo is never forwarded to the host as keystrokes.
+window.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.code === 'Backquote' || e.key === '`' || e.key === '~')) {
+        if (!cmdEnabled || !isConnected) return;   // silently do nothing unless the host allows it
+        e.preventDefault(); e.stopImmediatePropagation();
+        if (cmdPanel) cmdPanel.classList.toggle('hidden');
+        if (cmdInput && cmdPanel && !cmdPanel.classList.contains('hidden')) cmdInput.focus();
+    }
+}, true);
+if (cmdRun) cmdRun.addEventListener('click', sendCmd);
+if (cmdInput) cmdInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); sendCmd(); } });
+
 // ---- Fullscreen + Keyboard Lock: lets Alt+Tab, Alt+F4, the Windows key, etc. reach the remote
 // system instead of being caught by the local browser/OS. Keyboard Lock only works in Chromium
 // browsers (Edge/Chrome) and only while the page is fullscreen; elsewhere it's skipped silently -
@@ -1041,6 +1081,10 @@ function resetUI() {
     remoteStream = null;
     isConnected = false;
     { const ab = document.getElementById('admin-btn'); if (ab) { ab.style.display = 'none'; ab.disabled = false; ab.textContent = '🛡️ Request admin'; } }
+    { cmdEnabled = false;
+      const cp = document.getElementById('cmd-panel'); if (cp) cp.classList.add('hidden');
+      const co = document.getElementById('cmd-output'); if (co) co.textContent = '';
+      const cr = document.getElementById('cmd-run'); if (cr) cr.disabled = false; }
 
     if (currentMode === 'client') {
         showOverlay(clientConnectionOverlay);
@@ -1185,16 +1229,22 @@ function handleContextMenu(e) {
 }
 
 // --- KEYBOARD CONTROLS ---
+// Don't forward keystrokes to the host while the user is typing in a local text field (e.g. the
+// command box) — let those keys reach the input instead.
+function typingLocally() {
+    const a = document.activeElement;
+    return !!a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.isContentEditable);
+}
 function handleKeyDown(e) {
     if (!isConnected) return;
-    if (!isControlEnabled) return;
+    if (!isControlEnabled || typingLocally()) return;
     e.preventDefault();
     heldInputKeys.add(e.key);
     sendControl('keyboard', { type: 'down', key: e.key });
 }
 
 function handleKeyUp(e) {
-    if (!isConnected || !isControlEnabled) return;
+    if (!isConnected || !isControlEnabled || typingLocally()) return;
     e.preventDefault();
     heldInputKeys.delete(e.key);
     sendControl('keyboard', { type: 'up', key: e.key });

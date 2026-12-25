@@ -11,6 +11,15 @@
     const authedConns = new Set();  // approved, currently connected clients
     const waitingForScreen = new Set(); // viewers that connected while the screen could not be captured
     let captureFailed = false;
+    let sessionActive = false;
+    // Tell the Node host when an authenticated viewer is (or is no longer) connected, so it can hold
+    // keep-awake only while someone is actually using the machine.
+    function sessionSync() {
+        const active = authedConns.size > 0;
+        if (active === sessionActive) return;
+        sessionActive = active;
+        if (ws && ws.readyState === 1) ws.send(JSON.stringify({ kind: 'session', active }));
+    }
 
     function log(msg) {
         statusEl.textContent = msg;
@@ -63,11 +72,14 @@
             authedConns.forEach(c => { if (!m.fps.includes(c.__fp)) { log('access removed, disconnecting device'); dropClient(c); } });
         } else if (m.kind === 'admin-result') {
             authedConns.forEach(c => { try { c.send({ type: 'system', action: 'admin-result', ok: !!m.ok, state: m.state || '', msg: m.msg || '' }); } catch (e) {} });
+        } else if (m.kind === 'command-result') {
+            authedConns.forEach(c => { try { c.send({ type: 'system', action: 'command-result', rid: m.rid, ok: !!m.ok, out: m.out || '', code: m.code }); } catch (e) {} });
         }
     }
     function dropClient(conn) {
         conn.__authed = false;
         authedConns.delete(conn);
+        sessionSync();
         if (conn.__call) { try { conn.__call.close(); } catch (e) {} }
         try { conn.close(); } catch (e) {}
     }
@@ -78,7 +90,7 @@
 
     function connectBridge() {
         ws = new WebSocket(`ws://${location.host}/bridge?t=${encodeURIComponent(token)}`);
-        ws.onopen = () => { log('bridge connected'); if (!cfg) loadConfig(); };
+        ws.onopen = () => { log('bridge connected'); sessionActive = false; sessionSync(); if (!cfg) loadConfig(); };
         ws.onmessage = onNodeMessage;
         ws.onclose = () => {
             waitingAuth.forEach(cb => cb({ ok: false, reason: 'busy' }));
@@ -186,7 +198,7 @@
 
         // Admit a viewer once any required login check has passed: stream directly, or (if approveDevices is on) run the device-approval challenge.
         function admit(conn, data) {
-            if (!cfg.approveDevices) { conn.__authed = true; authedConns.add(conn); startStream(conn); return; }
+            if (!cfg.approveDevices) { conn.__authed = true; authedConns.add(conn); sessionSync(); startStream(conn); return; }
             if (conn.__authed || conn.__pub) return;
             if (typeof data.pubKey !== 'string') { log('refused a web client without a device key'); return refuse(conn, 'update'); }
             conn.__pub = data.pubKey;
@@ -207,11 +219,12 @@
             call.on('close', () => { calls.delete(call); log('client disconnected'); });
             log('client connected, streaming');
             status('streaming');
+            try { conn.send({ type: 'system', action: 'caps', remoteCommands: cfg.allowRemoteCommands !== false }); } catch (e) {}
         }
 
         p.on('connection', conn => {
             log('client connecting');
-            conn.on('close', () => { conn.__authed = false; authedConns.delete(conn); });
+            conn.on('close', () => { conn.__authed = false; authedConns.delete(conn); sessionSync(); });
             conn.on('data', data => {
                 if (!data) return;
                 if (data.type === 'system' && data.action === 'request-stream') {
@@ -236,7 +249,7 @@
                             if (!conn.open) return;
                             if (r.pending) { try { conn.send({ type: 'system', action: 'approval-pending' }); } catch (e) {} return; }
                             if (!r.ok) return refuse(conn, r.reason || 'denied');
-                            conn.__fp = fp; conn.__authed = true; authedConns.add(conn);
+                            conn.__fp = fp; conn.__authed = true; authedConns.add(conn); sessionSync();
                             startStream(conn);
                         });
                     });
@@ -247,8 +260,8 @@
                     if (data.type === 'mouse' || data.type === 'keyboard') {
                         if (ws && ws.readyState === 1) ws.send(JSON.stringify({ kind: 'input', type: data.type, action: data.action }));
                     } else if (data.type === 'command') {
-                        // One-shot OS commands (e.g. lock) - distinct from the input stream.
-                        if (ws && ws.readyState === 1) ws.send(JSON.stringify({ kind: 'command', action: data.action }));
+                        // One-shot OS commands (lock, request-admin, run-command) - distinct from the input stream.
+                        if (ws && ws.readyState === 1) ws.send(JSON.stringify({ kind: 'command', action: data.action, cmd: data.cmd, rid: data.rid }));
                     }
                 }
             });

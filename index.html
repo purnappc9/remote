@@ -218,6 +218,13 @@
         </div>
         
         <div id="session-note" class="hidden" role="status"></div>
+        <div id="cmd-panel" class="hidden" style="margin:8px; padding:10px; background:rgba(0,0,0,0.45); border-radius:8px;">
+            <div style="display:flex; gap:6px; align-items:center;">
+                <input id="cmd-input" type="text" placeholder="Command to run on the host — e.g. whoami" autocomplete="off" autocapitalize="off" spellcheck="false" style="flex:1; padding:6px 8px; border-radius:6px; border:1px solid #30363d; background:#0d1117; color:#e6edf3; font-family:monospace;">
+                <button id="cmd-run" class="secondary-btn">Run</button>
+            </div>
+            <pre id="cmd-output" style="margin:8px 0 0; max-height:180px; overflow:auto; white-space:pre-wrap; word-break:break-word; font-size:0.8rem; color:#adbac7;"></pre>
+        </div>
         <div class="video-wrapper" id="video-wrapper">
             <video id="remote-video" autoplay playsinline></video>
             

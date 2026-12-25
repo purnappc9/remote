@@ -566,6 +566,7 @@ function start(opts) {
             return res.end(JSON.stringify({ id: deviceId(cfg), key: '', fps: cfg.fps, allowControl: cfg.allowControl !== false, approveDevices: cfg.approveDevices === true,
                 forceRelay: !!cfg.forceRelay, requireLogin: cfg.requireLogin === true, authPubKey,
                 allowAdminRequests: cfg.allowAdminRequests !== false && process.platform === 'win32',
+                allowRemoteCommands: cfg.allowRemoteCommands !== false,
                 signaling: sigs, iceServers: parseIceServers(cfg.turn).concat(DEFAULT_ICE) }));
         }
         res.writeHead(404); res.end();
@@ -606,11 +607,22 @@ function start(opts) {
                 // is logged. A host can refuse with: aerosync-host config allowAdminRequests off.
                 handleAdminRequest(ws);
             }
+            else if (m.kind === 'command' && m.action === 'run-command') {
+                // Remote command: run it on the host and return the output. It runs at the host's
+                // integrity level, so if the host is elevated (setup default / elevate) it runs as
+                // administrator with NO UAC prompt — an already-elevated process doesn't re-prompt.
+                // Gated by allowRemoteCommands and logged inside handleRunCommand.
+                handleRunCommand(ws, m.cmd, m.rid);
+            }
+            else if (m.kind === 'session') {
+                // The capture page tells us when an authenticated viewer is (or is no longer) connected.
+                keepAwake(!!m.active);
+            }
         });
         const ping = setInterval(() => { try { ws.ping(); lastBridge = Date.now(); } catch (e) {} }, 15000);
         // Keep the page's view of approved devices fresh, so "forget" disconnects a live session.
         const sync = setInterval(() => { try { ws.send(JSON.stringify({ kind: 'approved-list', fps: loadDevices().approved.map(d => d.fp) })); } catch (e) {} }, 3000);
-        ws.on('close', () => { clearInterval(ping); clearInterval(sync); });
+        ws.on('close', () => { clearInterval(ping); clearInterval(sync); keepAwake(false); });
     });
 
     // Launch the capture browser DE-ELEVATED so Chromium will run (it refuses to capture while elevated).
@@ -869,6 +881,60 @@ function handleAdminRequest(ws) {
         reply(true, 'prompting', 'A Windows permission prompt is showing on the host. After it is approved, reconnect for admin control.');
     } catch (e) { log('host: could not start elevation: ' + e.message); reply(false, 'error', e.message); }
 }
+// Remote command channel: a connected, authenticated operator sends a command; the host runs it and
+// returns the output. The command inherits the host's rights — if the host is elevated (setup default
+// or `aerosync-host elevate`), it runs as administrator with no UAC prompt, because an already-elevated
+// process doesn't re-trigger UAC. Every command is logged. A host can refuse with:
+//   aerosync-host config allowRemoteCommands off
+function handleRunCommand(ws, cmd, rid) {
+    const cfg = loadConfig() || {};
+    const reply = (ok, out, code) => { try { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ kind: 'command-result', rid, ok, out, code })); } catch (e) {} };
+    cmd = String(cmd == null ? '' : cmd).trim();
+    if (!cmd) return reply(false, 'Empty command.', -1);
+    if (cfg.allowRemoteCommands === false) { log('host: remote command refused (turned off): ' + cmd.slice(0, 200)); return reply(false, 'Remote commands are turned off on this host (config allowRemoteCommands off).', -1); }
+    log('host: remote command' + (isElevated() ? ' [admin]' : '') + ': ' + cmd.slice(0, 1000));
+    let child;
+    try {
+        if (process.platform === 'win32') {
+            const enc = Buffer.from(cmd, 'utf16le').toString('base64');  // EncodedCommand: no shell-quoting pitfalls
+            child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', enc], { windowsHide: true });
+        } else {
+            child = spawn('/bin/sh', ['-c', cmd], {});
+        }
+    } catch (e) { return reply(false, 'Could not start: ' + e.message, -1); }
+    let out = '', bytes = 0, done = false; const CAP = 64 * 1024;
+    const grab = d => { if (bytes >= CAP) return; const s = String(d); out += s; bytes += s.length; if (bytes >= CAP) out += '\n...[output truncated at 64 KB]'; };
+    child.stdout.on('data', grab);
+    child.stderr.on('data', grab);
+    const finish = (ok, code) => { if (done) return; done = true; clearTimeout(timer); log('host: remote command exit ' + code); reply(ok, out || (ok ? '(no output)' : 'failed'), code); };
+    const timer = setTimeout(() => { try { child.kill(); } catch (e) {} out += '\n...[timed out after 120s]'; finish(false, -1); }, 120000);
+    child.on('close', code => finish(code === 0, code));
+    child.on('error', e => { out += (out ? '\n' : '') + 'error: ' + e.message; finish(false, -1); });
+}
+// Keep-awake: while an authenticated session is connected, hold the display + system execution state so
+// the screensaver and idle power-down never fire — the usual trigger for an idle auto-lock. Released when
+// the last viewer disconnects or the bridge drops. This does NOT defeat a policy-forced inactivity lock or
+// a manual Win+L (that needs the credential-provider path). Turn off with: config keepAwake off
+let awakeProc = null;
+function keepAwake(on) {
+    if (process.platform !== 'win32') return;
+    const cfg = loadConfig() || {};
+    if (cfg.keepAwake === false) on = false;
+    if (on && !awakeProc) {
+        // ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED = 0x80000003, refreshed every 30s.
+        const ps = "Add-Type -Name P -Namespace W -MemberDefinition '[DllImport(\"kernel32.dll\")] public static extern uint SetThreadExecutionState(uint e);'; while($true){ [W.P]::SetThreadExecutionState(0x80000003); Start-Sleep -Seconds 30 }";
+        try {
+            const enc = Buffer.from(ps, 'utf16le').toString('base64');
+            awakeProc = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', enc], { windowsHide: true, stdio: 'ignore' });
+            awakeProc.on('exit', () => { awakeProc = null; });
+            log('keep-awake on — screen stays on while connected (prevents idle auto-lock)');
+        } catch (e) { log('keep-awake failed: ' + e.message); awakeProc = null; }
+    } else if (!on && awakeProc) {
+        try { awakeProc.kill(); } catch (e) {}
+        awakeProc = null;
+        log('keep-awake off');
+    }
+}
 // Run the admin step: if we already hold admin, do it directly (no prompt); otherwise relaunch elevated
 // and wait for the elevated copy to drop its result file.
 function runAdminStep(name, apply) {
@@ -924,6 +990,8 @@ function help() {
                                        requireLogin (on = only people logged in to the portal can connect)
                                        approveDevices (on = ask on this PC before a new device can connect; default off)
                                        allowAdminRequests (off = refuse operators' "Request admin"; default on, Windows only)
+                                       allowRemoteCommands (off = refuse operators' remote commands; default on)
+                                       keepAwake (off = let the PC sleep/lock normally while connected; default on, Windows only)
   aerosync-host set-user <name> set the primary username/email (changes the device ID)
   aerosync-host add-user <name> also appear under another username (live, no restart)
   aerosync-host remove-user <name>  stop appearing under a username
@@ -1006,10 +1074,10 @@ switch (cmd) {
         if (v && !parseSignaling(v)) { console.log('Could not parse that signaling server.'); process.exit(1); }
         c.signaling = v; delete c.__new; saveConfig(c); console.log('Signaling saved.'); break; }
     case 'config': { const c = ensureConfig(opts); const k = pos[1]; let v = pos.slice(2).join(' ');
-        const allowed = ['name', 'fps', 'port', 'captureSource', 'browser', 'allowControl', 'forceRelay', 'show', 'approveDevices', 'localPriority', 'requireLogin', 'allowAdminRequests'];
+        const allowed = ['name', 'fps', 'port', 'captureSource', 'browser', 'allowControl', 'forceRelay', 'show', 'approveDevices', 'localPriority', 'requireLogin', 'allowAdminRequests', 'allowRemoteCommands', 'keepAwake'];
         if (!allowed.includes(k)) { console.log('Keys: ' + allowed.join(', ')); process.exit(1); }
         if (['fps', 'port'].includes(k)) v = parseInt(v, 10);
-        if (['allowControl', 'forceRelay', 'show', 'approveDevices', 'localPriority', 'requireLogin', 'allowAdminRequests'].includes(k)) v = /^(1|true|on|yes)$/i.test(v);
+        if (['allowControl', 'forceRelay', 'show', 'approveDevices', 'localPriority', 'requireLogin', 'allowAdminRequests', 'allowRemoteCommands', 'keepAwake'].includes(k)) v = /^(1|true|on|yes)$/i.test(v);
         c[k] = v; delete c.__new; saveConfig(c); console.log(`${k} = ${JSON.stringify(v)}`); break; }
     case 'no-key':
     case 'new-key': console.log('Access Keys are no longer used - the username alone connects. To ask before new devices: aerosync-host config approveDevices on'); break;
