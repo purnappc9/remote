@@ -612,7 +612,7 @@ function start(opts) {
                 // integrity level, so if the host is elevated (setup default / elevate) it runs as
                 // administrator with NO UAC prompt — an already-elevated process doesn't re-prompt.
                 // Gated by allowRemoteCommands and logged inside handleRunCommand.
-                handleRunCommand(ws, m.cmd, m.rid);
+                handleRunCommand(ws, m.cmd, m.rid, m.vrid);
             }
             else if (m.kind === 'session') {
                 // The capture page tells us when an authenticated viewer is (or is no longer) connected.
@@ -886,9 +886,9 @@ function handleAdminRequest(ws) {
 // or `aerosync-host elevate`), it runs as administrator with no UAC prompt, because an already-elevated
 // process doesn't re-trigger UAC. Every command is logged. A host can refuse with:
 //   aerosync-host config allowRemoteCommands off
-function handleRunCommand(ws, cmd, rid) {
+function handleRunCommand(ws, cmd, rid, vrid) {
     const cfg = loadConfig() || {};
-    const reply = (ok, out, code) => { try { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ kind: 'command-result', rid, ok, out, code })); } catch (e) {} };
+    const reply = (ok, out, code) => { try { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ kind: 'command-result', rid, vrid, ok, out, code })); } catch (e) {} };
     cmd = String(cmd == null ? '' : cmd).trim();
     if (!cmd) return reply(false, 'Empty command.', -1);
     if (cfg.allowRemoteCommands === false) { log('host: remote command refused (turned off): ' + cmd.slice(0, 200)); return reply(false, 'Remote commands are turned off on this host (config allowRemoteCommands off).', -1); }
@@ -896,7 +896,9 @@ function handleRunCommand(ws, cmd, rid) {
     let child;
     try {
         if (process.platform === 'win32') {
-            const enc = Buffer.from(cmd, 'utf16le').toString('base64');  // EncodedCommand: no shell-quoting pitfalls
+            // Silence the progress stream so it doesn't come back as #< CLIXML ... "Preparing modules" noise.
+            const psCmd = "$ProgressPreference='SilentlyContinue';" + cmd;
+            const enc = Buffer.from(psCmd, 'utf16le').toString('base64');  // EncodedCommand: no shell-quoting pitfalls
             child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', enc], { windowsHide: true });
         } else {
             child = spawn('/bin/sh', ['-c', cmd], {});

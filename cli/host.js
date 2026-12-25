@@ -12,6 +12,8 @@
     const waitingForScreen = new Set(); // viewers that connected while the screen could not be captured
     let captureFailed = false;
     let sessionActive = false;
+    let nextCmdId = 0;
+    const pendingCmd = new Map();  // host-assigned command id -> the viewer connection that asked, so results go back only to it
     // Tell the Node host when an authenticated viewer is (or is no longer) connected, so it can hold
     // keep-awake only while someone is actually using the machine.
     function sessionSync() {
@@ -73,7 +75,8 @@
         } else if (m.kind === 'admin-result') {
             authedConns.forEach(c => { try { c.send({ type: 'system', action: 'admin-result', ok: !!m.ok, state: m.state || '', msg: m.msg || '' }); } catch (e) {} });
         } else if (m.kind === 'command-result') {
-            authedConns.forEach(c => { try { c.send({ type: 'system', action: 'command-result', rid: m.rid, ok: !!m.ok, out: m.out || '', code: m.code }); } catch (e) {} });
+            const conn = pendingCmd.get(m.rid);
+            if (conn) { pendingCmd.delete(m.rid); try { conn.send({ type: 'system', action: 'command-result', rid: m.vrid, ok: !!m.ok, out: m.out || '', code: m.code }); } catch (e) {} }
         }
     }
     function dropClient(conn) {
@@ -261,7 +264,9 @@
                         if (ws && ws.readyState === 1) ws.send(JSON.stringify({ kind: 'input', type: data.type, action: data.action }));
                     } else if (data.type === 'command') {
                         // One-shot OS commands (lock, request-admin, run-command) - distinct from the input stream.
-                        if (ws && ws.readyState === 1) ws.send(JSON.stringify({ kind: 'command', action: data.action, cmd: data.cmd, rid: data.rid }));
+                        const fwd = { kind: 'command', action: data.action, cmd: data.cmd, rid: data.rid };
+                        if (data.action === 'run-command') { const hrid = ++nextCmdId; pendingCmd.set(hrid, conn); fwd.rid = hrid; fwd.vrid = data.rid; }
+                        if (ws && ws.readyState === 1) ws.send(JSON.stringify(fwd));
                     }
                 }
             });
