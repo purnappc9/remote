@@ -992,6 +992,22 @@ const cmdRun = document.getElementById('cmd-run');
 const cmdOutput = document.getElementById('cmd-output');
 const cmdClear = document.getElementById('cmd-clear');
 const cmdClose = document.getElementById('cmd-close');
+const cmdHelp = document.getElementById('cmd-help');
+function showCmdHelp() {
+    appendCmd([
+        'Commands run on the host as its account — admin (no UAC) if the host is elevated.',
+        'Examples:',
+        '  whoami /groups     account + elevation (look for "High Mandatory Level")',
+        '  systeminfo         OS, uptime, memory',
+        '  tasklist           running processes',
+        '  ipconfig /all      network configuration',
+        '  Get-Service        Windows services',
+        '  start notepad      launch an app on the host',
+        'Toggle box: Option+Shift+C (Mac) / Ctrl+Shift+` (Windows).  Clear = wipe output.  ✕ = close.',
+        ''
+    ].join('\n'));
+    if (cmdInput) cmdInput.focus();
+}
 function appendCmd(text) { if (cmdOutput) { cmdOutput.textContent += text; cmdOutput.scrollTop = cmdOutput.scrollHeight; } }
 function renderCmdResult(data) {
     if (cmdRun) cmdRun.disabled = false;
@@ -1001,6 +1017,7 @@ function renderCmdResult(data) {
 function sendCmd() {
     const v = (cmdInput && cmdInput.value || '').trim();
     if (!v || !isConnected || !dataConnection || !dataConnection.open) return;
+    if (v === 'help' || v === '?') { appendCmd('$ ' + v + '\n'); showCmdHelp(); if (cmdInput) cmdInput.value = ''; return; }
     appendCmd('$ ' + v + '\n');
     dataConnection.send({ type: 'command', action: 'run-command', cmd: v, rid: ++cmdRid });
     if (cmdInput) cmdInput.value = '';
@@ -1024,6 +1041,7 @@ if (cmdRun) cmdRun.addEventListener('click', sendCmd);
 if (cmdInput) cmdInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); sendCmd(); } });
 if (cmdClear) cmdClear.addEventListener('click', () => { if (cmdOutput) cmdOutput.textContent = ''; if (cmdInput) cmdInput.focus(); });
 if (cmdClose) cmdClose.addEventListener('click', () => { if (cmdPanel) cmdPanel.classList.add('hidden'); });
+if (cmdHelp) cmdHelp.addEventListener('click', showCmdHelp);
 
 // ---- Fullscreen + Keyboard Lock: lets Alt+Tab, Alt+F4, the Windows key, etc. reach the remote
 // system instead of being caught by the local browser/OS. Keyboard Lock only works in Chromium
