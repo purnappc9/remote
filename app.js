@@ -1005,10 +1005,13 @@ function sendCmd() {
     if (cmdRun) cmdRun.disabled = true;
 }
 // Hidden by design — there is NO visible button. The command box reveals only via a shortcut the
-// operator knows (Ctrl/Cmd + Shift + `), and only when the host allows remote commands. Capture phase +
+// operator knows, and only when the host allows remote commands. Two triggers, both layout-independent
+// (checked on e.code): Ctrl/Cmd+Shift+` (Windows) and Option(Alt)+Shift+C (Mac). Capture phase +
 // stopImmediatePropagation so the combo is never forwarded to the host as keystrokes.
 window.addEventListener('keydown', (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.code === 'Backquote' || e.key === '`' || e.key === '~')) {
+    const backtick = (e.ctrlKey || e.metaKey) && e.shiftKey && (e.code === 'Backquote' || e.key === '`' || e.key === '~');
+    const optC = e.altKey && e.shiftKey && e.code === 'KeyC';   // Mac: Option+Shift+C
+    if (backtick || optC) {
         if (!cmdEnabled || !isConnected) return;   // silently do nothing unless the host allows it
         e.preventDefault(); e.stopImmediatePropagation();
         if (cmdPanel) cmdPanel.classList.toggle('hidden');
