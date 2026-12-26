@@ -19,7 +19,12 @@ const GH_REPO = 'purnappc9/remote';
 // Args to relaunch this program the same way it's running now: a packaged .exe takes no
 // script-path argument (it's embedded), a plain "node aerosync-host.js" needs __filename.
 function selfArgs(cmd) { return PKG ? [cmd] : [__filename, cmd]; }
-const HOME = path.join(os.homedir(), '.aerosync');
+// Edition namespace: the npm build and the standalone .exe keep fully separate state, autostart task and
+// port, so both can be installed and run on one machine without colliding, and uninstalling one leaves the
+// other running.
+const EDITION_DIR = PKG ? '.aerosync-exe' : '.aerosync';
+const DEFAULT_PORT = PKG ? 47812 : 47811;
+const HOME = path.join(os.homedir(), EDITION_DIR);
 const CONFIG = path.join(HOME, 'host.json');
 const LOGFILE = path.join(HOME, 'host.log');
 const PIDFILE = path.join(HOME, 'host.pid');
@@ -249,7 +254,7 @@ function ensureConfig(opts) {
         c = { uid: crypto.randomUUID(), id: aeroId(uname) || newId(), username: uname, usernames: uname ? [uname] : [], key: '',
               name: (opts.name || uname || os.hostname()).slice(0, 40),
               turn: '', signaling: '', forceRelay: false,
-              allowControl: true, fps: 15, port: 47811, captureSource: 'Entire screen', browser: '' };
+              allowControl: true, fps: 15, port: DEFAULT_PORT, captureSource: 'Entire screen', browser: '' };
         saveConfig(c);
         c.__new = true;
     } else {
@@ -492,6 +497,8 @@ function forgetDevice(which) {
 // Returns null if they can't be listed.
 function ownProcesses() {
     if (process.platform !== 'win32') return null;
+    const PROFILE_RE = new RegExp('[\\\\/]' + EDITION_DIR.replace(/\./g, '\\.') + '[\\\\/]browser-profile', 'i');  // only this edition's capture profile
+    const HOST_RE = PKG ? /aerosync-host\.exe"?(\s+start\b.*|\s+--.*)?\s*$/i : /aerosync-host\.js"?(\s+start\b.*|\s+--.*)?\s*$/i;  // only this edition's host
     const ps = "Get-CimInstance Win32_Process -Filter \"Name='node.exe' or Name='aerosync-host.exe' or Name='msedge.exe' or Name='chrome.exe'\" | " +
         "Where-Object { $_.CommandLine } | ForEach-Object { [string]$_.ProcessId + '|' + $_.CreationDate.ToFileTimeUtc() + '|' + $_.Name + '|' + $_.CommandLine }";
     const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', timeout: 20000, windowsHide: true });
@@ -501,9 +508,9 @@ function ownProcesses() {
         const m = line.match(/^(\d+)\|(\d+)\|([^|]+)\|(.*)$/);
         if (!m) continue;
         const p = { pid: +m[1], born: BigInt(m[2]) }, name = m[3].toLowerCase(), cmd = m[4];
-        if (name === 'msedge.exe' || name === 'chrome.exe') { if (/[\\/]\.aerosync[\\/]browser-profile/i.test(cmd) && !/--type=/.test(cmd)) browsers.push(p); }
-        // Only running hosts ("start", or no command), not short-lived ones like "status".
-        else if (/aerosync-host(\.js|\.exe)?"?(\s+start\b.*|\s+--.*)?\s*$/i.test(cmd)) hosts.push(p);
+        if (name === 'msedge.exe' || name === 'chrome.exe') { if (PROFILE_RE.test(cmd) && !/--type=/.test(cmd)) browsers.push(p); }
+        // Only running hosts of THIS edition ("start", or no command), not short-lived ones like "status".
+        else if (HOST_RE.test(cmd)) hosts.push(p);
     }
     return { hosts, browsers };
 }
@@ -555,7 +562,7 @@ function start(opts) {
     if (cfg.requireLogin) { fetchAuthPubKey(); const pk = setInterval(fetchAuthPubKey, 3600000); if (pk.unref) pk.unref(); }
 
     const pageToken = crypto.randomBytes(16).toString('hex');
-    const port = opts.port || cfg.port || 47811;
+    const port = opts.port || cfg.port || DEFAULT_PORT;
     const origin = `http://127.0.0.1:${port}`;
     const files = {
         '/': ['host.html', 'text/html'], '/host.js': ['host.js', 'application/javascript'],
@@ -811,7 +818,7 @@ function status() {
 // "secure desktop" the capture browser cannot see; that needs the native-service rewrite.
 // How it works: a scheduled task runs the host at logon with highest privileges, so after
 // ONE approval at setup there are no more prompts. Reversible with: aerosync-host unelevate.
-const TASK_NAME = 'AeroSyncHost';
+const TASK_NAME = PKG ? 'AeroSyncHostExe' : 'AeroSyncHost';
 function taskVbs() { return path.join(HOME, 'AeroSyncHost-task.vbs'); }
 function resultFile() { return path.join(HOME, 'elevate-result.txt'); }
 let _elev = null;
