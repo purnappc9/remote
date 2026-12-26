@@ -1,0 +1,12 @@
+{
+  "main": "dist/bundle.cjs",
+  "output": "dist/sea-prep.blob",
+  "disableExperimentalSEAWarning": true,
+  "assets": {
+    "input-win.ps1": "cli/input-win.ps1",
+    "launch-medium.ps1": "cli/launch-medium.ps1",
+    "host.html": "cli/host.html",
+    "host.js": "cli/host.js",
+    "peerjs.min.js": "peerjs.min.js"
+  }
+}

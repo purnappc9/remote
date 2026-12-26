@@ -26,6 +26,22 @@ const PIDFILE = path.join(HOME, 'host.pid');
 const HEARTBEAT = path.join(HOME, 'host.alive'); // touched while running, so status works even for an elevated host a normal shell can't inspect
 const ROOT = path.join(__dirname, '..');
 const WEB_CLIENT = 'https://purnappc9.github.io/remote/';
+const sea = (() => { try { return require('node:sea'); } catch (e) { return null; } })();
+// Where runtime resource files live. Normally alongside the script; in a packaged .exe they're bundled
+// as SEA assets (not real files), so extract them once to a temp dir — PowerShell -File and the local
+// file server both need real paths on disk.
+let RESDIR = __dirname;   // host.html, host.js, input-win.ps1, launch-medium.ps1
+let PKGROOT = ROOT;       // peerjs.min.js
+if (PKG && sea) {
+    try {
+        const dst = path.join(os.tmpdir(), 'aerosync-res');
+        fs.mkdirSync(dst, { recursive: true });
+        for (const f of ['input-win.ps1', 'launch-medium.ps1', 'host.html', 'host.js', 'peerjs.min.js']) {
+            try { fs.writeFileSync(path.join(dst, f), Buffer.from(sea.getAsset(f))); } catch (e) {}
+        }
+        RESDIR = dst; PKGROOT = dst;
+    } catch (e) {}
+}
 // AeroSync's own Oracle relay is the default (works across networks out of the box); public PeerJS is a fallback.
 const RELAY_HOST = 'peer.129-225-96-66.sslip.io';
 const DEFAULT_ICE = [
@@ -322,7 +338,7 @@ function startInput(cfg, onEvent) {
     if (process.platform !== 'win32') { log('remote control: input injection is Windows-only for now; screen view still works'); return null; }
     let child = null, ready = false, dead = false;
     const run = () => {
-        child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(__dirname, 'input-win.ps1')],
+        child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(RESDIR, 'input-win.ps1')],
             { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: Object.assign({}, process.env, { AEROSYNC_LOCAL_PRIORITY: cfg.localPriority === false ? 'off' : 'on' }) });
         child.stdin.on('error', () => {}); // helper went away; 'exit' restarts it
         child.stdout.on('data', d => {
@@ -554,11 +570,11 @@ function start(opts) {
         const okToken = u.searchParams.get('t') === pageToken;
         if (u.pathname === '/peerjs.min.js') {
             res.writeHead(200, { 'Content-Type': 'application/javascript' });
-            return fs.createReadStream(path.join(ROOT, 'peerjs.min.js')).pipe(res);
+            return fs.createReadStream(path.join(PKGROOT, 'peerjs.min.js')).pipe(res);
         }
         if (files[u.pathname]) {
             res.writeHead(200, { 'Content-Type': files[u.pathname][1], 'Cache-Control': 'no-store' });
-            return fs.createReadStream(path.join(__dirname, files[u.pathname][0])).pipe(res);
+            return fs.createReadStream(path.join(RESDIR, files[u.pathname][0])).pipe(res);
         }
         if (u.pathname === '/config.json' && okToken) {
             const sigs = [parseSignaling(cfg.signaling), DEFAULT_SIGNALING].filter(Boolean);
@@ -631,7 +647,7 @@ function start(opts) {
         const quote = a => /[\s"]/.test(a) ? '"' + a.replace(/"/g, '\\"') + '"' : a;
         const cmd = '"' + exe + '" ' + args.map(quote).join(' ');
         const b64 = Buffer.from(exe + '||' + cmd, 'utf8').toString('base64');
-        const launcher = path.join(__dirname, 'launch-medium.ps1');
+        const launcher = path.join(RESDIR, 'launch-medium.ps1');
         const r = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', launcher, '-B64', b64], { encoding: 'utf8', windowsHide: true, timeout: 30000 });
         const out = String((r.stdout || '') + (r.stderr || ''));
         const m = out.match(/PID=(\d+)/);
@@ -903,7 +919,7 @@ function launchDeElevated(exe, args) {
     const quote = a => /[\s"]/.test(a) ? '"' + a.replace(/"/g, '\\"') + '"' : a;
     const cmdline = '"' + exe + '" ' + args.map(quote).join(' ');
     const b64 = Buffer.from(exe + '||' + cmdline, 'utf8').toString('base64');
-    const launcher = path.join(__dirname, 'launch-medium.ps1');
+    const launcher = path.join(RESDIR, 'launch-medium.ps1');
     const r = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', launcher, '-B64', b64], { encoding: 'utf8', windowsHide: true, timeout: 30000 });
     const m = String((r.stdout || '') + (r.stderr || '')).match(/PID=(\d+)/);
     return m ? parseInt(m[1], 10) : 0;
