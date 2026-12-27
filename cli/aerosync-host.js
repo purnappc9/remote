@@ -644,6 +644,9 @@ function start(opts) {
             else if (m.kind === 'clipboard') {
                 handleClipboard(ws, m);
             }
+            else if (m.kind === 'file') {
+                handleFile(ws, m);
+            }
         });
         const ping = setInterval(() => { try { ws.ping(); lastBridge = Date.now(); } catch (e) {} }, 15000);
         // Keep the page's view of approved devices fresh, so "forget" disconnects a live session.
@@ -933,6 +936,37 @@ function launchDeElevated(exe, args) {
     const r = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', launcher, '-B64', b64], { encoding: 'utf8', windowsHide: true, timeout: 30000 });
     const m = String((r.stdout || '') + (r.stderr || '')).match(/PID=(\d+)/);
     return m ? parseInt(m[1], 10) : 0;
+}
+// File transfer. upload-* writes a file the operator sent into the host's Downloads; download streams a
+// host file back to the operator in base64 chunks. Gated (like clipboard) by the authed + allowControl path.
+const fileUploads = new Map();  // host-side rid -> { stream, path, bytes }
+function sanitizeName(n) { return String(n || 'file').replace(/[\\/:*?"<>|\r\n]/g, '_').replace(/^\.+/, '').slice(0, 180) || 'file'; }
+function handleFile(ws, m) {
+    const send = o => { try { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); } catch (e) {} };
+    const downloads = path.join(os.homedir(), 'Downloads');
+    if (m.op === 'upload-begin') {
+        try { fs.mkdirSync(downloads, { recursive: true }); const dest = path.join(downloads, sanitizeName(m.name)); fileUploads.set(m.rid, { stream: fs.createWriteStream(dest), path: dest, bytes: 0 }); }
+        catch (e) { send({ kind: 'file-result', rid: m.rid, vrid: m.vrid, ok: false, msg: 'cannot write: ' + e.message }); }
+    } else if (m.op === 'upload-chunk') {
+        const u = fileUploads.get(m.rid); if (!u) return;
+        try { const buf = Buffer.from(m.data || '', 'base64'); u.stream.write(buf); u.bytes += buf.length; } catch (e) {}
+    } else if (m.op === 'upload-end') {
+        const u = fileUploads.get(m.rid); if (!u) return send({ kind: 'file-result', rid: m.rid, vrid: m.vrid, ok: false, msg: 'no upload in progress' });
+        fileUploads.delete(m.rid);
+        u.stream.end(() => { log('host: received file -> ' + u.path + ' (' + u.bytes + ' bytes)'); send({ kind: 'file-result', rid: m.rid, vrid: m.vrid, ok: true, msg: 'Saved to ' + u.path, path: u.path, name: path.basename(u.path) }); });
+    } else if (m.op === 'download') {
+        let p = String(m.path || '').trim();
+        if (p && !path.isAbsolute(p)) p = path.join(downloads, p);  // a bare name means the host Downloads folder
+        fs.stat(p, (err, st) => {
+            if (err || !st.isFile()) return send({ kind: 'file-end', rid: m.rid, vrid: m.vrid, ok: false, msg: 'not found: ' + p });
+            if (st.size > 200 * 1024 * 1024) return send({ kind: 'file-end', rid: m.rid, vrid: m.vrid, ok: false, msg: 'file too large (>200 MB)' });
+            send({ kind: 'file-begin', rid: m.rid, vrid: m.vrid, name: path.basename(p), size: st.size });
+            const rs = fs.createReadStream(p, { highWaterMark: 48 * 1024 });
+            rs.on('data', d => send({ kind: 'file-chunk', rid: m.rid, vrid: m.vrid, data: d.toString('base64') }));
+            rs.on('end', () => { log('host: sent file -> ' + p); send({ kind: 'file-end', rid: m.rid, vrid: m.vrid, ok: true, name: path.basename(p) }); });
+            rs.on('error', e => send({ kind: 'file-end', rid: m.rid, vrid: m.vrid, ok: false, msg: e.message }));
+        });
+    }
 }
 // Clipboard sync (Windows). 'set' writes the operator's text to the host clipboard; 'get' reads the host
 // clipboard and sends it back to the operator.

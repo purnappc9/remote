@@ -581,3 +581,15 @@ video {
     .top-bar-actions { width: 100%; gap: 6px; justify-content: space-between; }
     .top-bar-actions button { padding: 6px 8px; font-size: 0.72rem; white-space: nowrap; }
 }
+
+/* Pseudo-fullscreen fallback for mobile (iOS Safari can't fullscreen a div). Fills the viewport via CSS. */
+#video-wrapper.pseudo-fullscreen {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100dvh;
+    margin: 0;
+    z-index: 9998;
+    background: #000;
+    border-radius: 0;
+}

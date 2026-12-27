@@ -80,6 +80,12 @@
         } else if (m.kind === 'clipboard-data') {
             const conn = pendingCmd.get(m.rid);
             if (conn) { pendingCmd.delete(m.rid); try { conn.send({ type: 'system', action: 'clipboard-data', rid: m.vrid, text: m.text || '' }); } catch (e) {} }
+        } else if (m.kind === 'file-begin' || m.kind === 'file-chunk') {
+            const conn = pendingCmd.get(m.rid);  // keep the mapping until the transfer ends
+            if (conn) { try { conn.send({ type: 'system', action: m.kind, rid: m.vrid, name: m.name, size: m.size, data: m.data }); } catch (e) {} }
+        } else if (m.kind === 'file-end' || m.kind === 'file-result') {
+            const conn = pendingCmd.get(m.rid);
+            if (conn) { pendingCmd.delete(m.rid); if (conn.__fmap) delete conn.__fmap[m.vrid]; try { conn.send({ type: 'system', action: m.kind, rid: m.vrid, ok: !!m.ok, msg: m.msg || '', name: m.name, path: m.path }); } catch (e) {} }
         }
     }
     function dropClient(conn) {
@@ -275,6 +281,18 @@
                         if (!ws || ws.readyState !== 1) return;
                         if (data.action === 'get') { const hrid = ++nextCmdId; pendingCmd.set(hrid, conn); ws.send(JSON.stringify({ kind: 'clipboard', op: 'get', rid: hrid, vrid: data.rid })); }
                         else if (data.action === 'set') ws.send(JSON.stringify({ kind: 'clipboard', op: 'set', text: data.text }));
+                    } else if (data.type === 'file') {
+                        // File transfer. upload-begin/chunk/end push a file to the host; download pulls one back.
+                        // One host-side id per transfer, mapped to this viewer so chunks/results route back only here.
+                        if (!ws || ws.readyState !== 1) return;
+                        conn.__fmap = conn.__fmap || {};
+                        if (data.action === 'upload-begin' || data.action === 'download') {
+                            const hrid = ++nextCmdId; pendingCmd.set(hrid, conn); conn.__fmap[data.rid] = hrid;
+                            ws.send(JSON.stringify({ kind: 'file', op: data.action, name: data.name, path: data.path, rid: hrid, vrid: data.rid }));
+                        } else if (data.action === 'upload-chunk' || data.action === 'upload-end') {
+                            const hrid = conn.__fmap[data.rid];
+                            if (hrid) ws.send(JSON.stringify({ kind: 'file', op: data.action, data: data.data, rid: hrid, vrid: data.rid }));
+                        }
                     }
                 }
             });

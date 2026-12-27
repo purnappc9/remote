@@ -840,6 +840,24 @@ function connectToHost(hostId, key, isAuto = false, isRelayHop = false) {
                     .then(() => showSessionNote('Host clipboard copied to this device', 2000))
                     .catch(() => showSessionNote('Could not write to clipboard — check browser permission', 3000));
             } else { showSessionNote('Clipboard not available in this browser', 3000); }
+        } else if (data.action === 'file-begin') {
+            incomingFiles[data.rid] = { chunks: [], name: data.name || 'download' };
+        } else if (data.action === 'file-chunk') {
+            const f = incomingFiles[data.rid];
+            if (f) { const bin = atob(data.data || ''); const arr = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i); f.chunks.push(arr); }
+        } else if (data.action === 'file-end') {
+            const f = incomingFiles[data.rid]; delete incomingFiles[data.rid];
+            if (!data.ok) { showSessionNote('Download failed: ' + (data.msg || ''), 4000); }
+            else if (f) {
+                const blob = new Blob(f.chunks);
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a'); a.href = url; a.download = data.name || f.name || 'download';
+                document.body.appendChild(a); a.click(); a.remove();
+                setTimeout(() => URL.revokeObjectURL(url), 10000);
+                showSessionNote('Downloaded ' + (data.name || f.name || 'file'), 2500);
+            }
+        } else if (data.action === 'file-result') {
+            showSessionNote(data.ok ? ('File sent — ' + (data.msg || 'saved on host')) : ('Upload failed: ' + (data.msg || '')), 4000);
         } else if (data.action === 'control-paused') {
             if (isControlEnabled) showSessionNote('Someone is using that PC. Your control is paused until they stop for 3 seconds.', 2500);
         } else if (data.action === 'approval-pending') {
@@ -993,6 +1011,7 @@ if (lockBtn) lockBtn.addEventListener('click', () => { // works in view only too
 const clipToHost = document.getElementById('clip-to-host');
 const clipFromHost = document.getElementById('clip-from-host');
 let clipRid = 0;
+const incomingFiles = {}; let fileRid = 0;
 if (clipToHost) clipToHost.addEventListener('click', () => {
     if (!isConnected || !dataConnection || !dataConnection.open) return;
     if (!navigator.clipboard || !navigator.clipboard.readText) { showSessionNote('Clipboard read not available in this browser', 3000); return; }
@@ -1003,6 +1022,43 @@ if (clipToHost) clipToHost.addEventListener('click', () => {
 if (clipFromHost) clipFromHost.addEventListener('click', () => {
     if (!isConnected || !dataConnection || !dataConnection.open) return;
     dataConnection.send({ type: 'clipboard', action: 'get', rid: ++clipRid });
+});
+
+// File transfer buttons.
+const fileToHostBtn = document.getElementById('file-to-host');
+const fileUploadInput = document.getElementById('file-upload-input');
+const fileFromHostBtn = document.getElementById('file-from-host');
+if (fileToHostBtn && fileUploadInput) {
+    fileToHostBtn.addEventListener('click', () => { if (isConnected) fileUploadInput.click(); });
+    fileUploadInput.addEventListener('change', async () => {
+        const f = fileUploadInput.files && fileUploadInput.files[0];
+        if (!f || !isConnected || !dataConnection || !dataConnection.open) return;
+        const rid = ++fileRid;
+        dataConnection.send({ type: 'file', action: 'upload-begin', name: f.name, rid });
+        showSessionNote('Sending "' + f.name + '" to host…', 2500);
+        try {
+            const buf = new Uint8Array(await f.arrayBuffer());
+            const CHUNK = 48 * 1024;
+            let n = 0;
+            for (let i = 0; i < buf.length; i += CHUNK) {
+                const slice = buf.subarray(i, i + CHUNK);
+                let bin = ''; for (let j = 0; j < slice.length; j++) bin += String.fromCharCode(slice[j]);
+                dataConnection.send({ type: 'file', action: 'upload-chunk', rid, data: btoa(bin) });
+                if ((++n % 32) === 0) await new Promise(r => setTimeout(r, 5));  // let the channel flush
+            }
+            dataConnection.send({ type: 'file', action: 'upload-end', rid });
+        } catch (e) { showSessionNote('Could not read file: ' + e.message, 4000); }
+        fileUploadInput.value = '';
+    });
+}
+if (fileFromHostBtn) fileFromHostBtn.addEventListener('click', () => {
+    if (!isConnected || !dataConnection || !dataConnection.open) return;
+    const p = window.prompt("Download from host — enter the full file path, or just a file name in the host's Downloads folder:");
+    if (!p) return;
+    const rid = ++fileRid;
+    incomingFiles[rid] = { chunks: [], name: '' };
+    dataConnection.send({ type: 'file', action: 'download', path: p, rid });
+    showSessionNote('Requesting file from host…', 2500);
 });
 
 // ---- Remote command box: send a command for the host to run. It runs at the host's rights, so if the
@@ -1104,12 +1160,33 @@ if (cmdModeBtn) cmdModeBtn.addEventListener('click', () => {
 const fullscreenBtn = document.getElementById('fullscreen-btn');
 const videoWrapperEl = document.getElementById('video-wrapper');
 let keyboardLocked = false;
+let pseudoFull = false;   // CSS fallback used where the Fullscreen API isn't available (e.g. iOS Safari on a div)
+
+// Pseudo-fullscreen: make the video fill the viewport via CSS. Works on every mobile browser, including
+// iOS where element.requestFullscreen() silently fails. Adds its own floating Exit button, since the
+// top-bar button gets covered.
+function applyPseudoFull(on) {
+    pseudoFull = on;
+    if (!videoWrapperEl) return;
+    videoWrapperEl.classList.toggle('pseudo-fullscreen', on);
+    let ex = document.getElementById('pseudo-full-exit');
+    if (on && !ex) {
+        ex = document.createElement('button');
+        ex.id = 'pseudo-full-exit';
+        ex.textContent = '⛶ Exit';
+        ex.style.cssText = 'position:absolute;top:10px;right:10px;z-index:10000;padding:9px 14px;border-radius:8px;border:1px solid rgba(255,255,255,0.35);background:rgba(0,0,0,0.6);color:#fff;font-size:0.9rem;';
+        ex.addEventListener('click', (e) => { e.stopPropagation(); exitFullscreenControl(); });
+        videoWrapperEl.appendChild(ex);
+    } else if (!on && ex) { ex.remove(); }
+}
 
 async function enterFullscreenControl() {
+    let real = false;
     try {
-        if (videoWrapperEl.requestFullscreen) await videoWrapperEl.requestFullscreen();
-        else if (videoWrapperEl.webkitRequestFullscreen) videoWrapperEl.webkitRequestFullscreen();
-    } catch (e) { diag('fullscreen request failed: ' + (e && e.message)); }
+        if (videoWrapperEl.requestFullscreen && document.fullscreenEnabled) { await videoWrapperEl.requestFullscreen(); real = true; }
+        else if (videoWrapperEl.webkitRequestFullscreen) { videoWrapperEl.webkitRequestFullscreen(); real = !!document.webkitFullscreenElement; }
+    } catch (e) { diag('fullscreen request failed: ' + (e && e.message)); real = false; }
+    if (!real && !document.fullscreenElement) applyPseudoFull(true);   // mobile / iOS fallback
     if (navigator.keyboard && navigator.keyboard.lock) {
         try { await navigator.keyboard.lock(); keyboardLocked = true; }
         catch (e) { diag('keyboard lock unavailable: ' + (e && e.message)); }
@@ -1122,20 +1199,20 @@ function exitFullscreenControl() {
         try { navigator.keyboard.unlock(); } catch (e) {}
         keyboardLocked = false;
     }
-    if (document.fullscreenElement) {
-        try { document.exitFullscreen(); } catch (e) {}
-    }
+    if (document.fullscreenElement) { try { document.exitFullscreen(); } catch (e) {} }
+    if (pseudoFull) applyPseudoFull(false);
+    updateFullscreenBtn();
 }
 
 function updateFullscreenBtn() {
     if (!fullscreenBtn) return;
-    const isFull = !!document.fullscreenElement;
+    const isFull = !!document.fullscreenElement || pseudoFull;
     fullscreenBtn.textContent = isFull ? '⛶ Exit Fullscreen' : '⛶ Fullscreen';
 }
 
 if (fullscreenBtn) {
     fullscreenBtn.addEventListener('click', () => {
-        if (document.fullscreenElement) exitFullscreenControl();
+        if (document.fullscreenElement || pseudoFull) exitFullscreenControl();
         else enterFullscreenControl();
     });
 }
