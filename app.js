@@ -834,6 +834,12 @@ function connectToHost(hostId, key, isAuto = false, isRelayHop = false) {
             cmdEnabled = !!data.remoteCommands;  // no visible button; the hidden shortcut only works when this is true
         } else if (data.action === 'command-result') {
             renderCmdResult(data);
+        } else if (data.action === 'clipboard-data') {
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(data.text || '')
+                    .then(() => showSessionNote('Host clipboard copied to this device', 2000))
+                    .catch(() => showSessionNote('Could not write to clipboard — check browser permission', 3000));
+            } else { showSessionNote('Clipboard not available in this browser', 3000); }
         } else if (data.action === 'control-paused') {
             if (isControlEnabled) showSessionNote('Someone is using that PC. Your control is paused until they stop for 3 seconds.', 2500);
         } else if (data.action === 'approval-pending') {
@@ -981,6 +987,22 @@ if (adminBtn) adminBtn.addEventListener('click', () => { // works in view only t
 });
 if (lockBtn) lockBtn.addEventListener('click', () => { // works in view only too
     if (isConnected && dataConnection && dataConnection.open) dataConnection.send({ type: 'command', action: 'lock' });
+});
+
+// Clipboard sync buttons (work in view-only too).
+const clipToHost = document.getElementById('clip-to-host');
+const clipFromHost = document.getElementById('clip-from-host');
+let clipRid = 0;
+if (clipToHost) clipToHost.addEventListener('click', () => {
+    if (!isConnected || !dataConnection || !dataConnection.open) return;
+    if (!navigator.clipboard || !navigator.clipboard.readText) { showSessionNote('Clipboard read not available in this browser', 3000); return; }
+    navigator.clipboard.readText()
+        .then(t => { dataConnection.send({ type: 'clipboard', action: 'set', text: t }); showSessionNote('Sent clipboard to host', 2000); })
+        .catch(() => showSessionNote('Could not read clipboard — check browser permission', 3000));
+});
+if (clipFromHost) clipFromHost.addEventListener('click', () => {
+    if (!isConnected || !dataConnection || !dataConnection.open) return;
+    dataConnection.send({ type: 'clipboard', action: 'get', rid: ++clipRid });
 });
 
 // ---- Remote command box: send a command for the host to run. It runs at the host's rights, so if the

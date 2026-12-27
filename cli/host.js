@@ -77,6 +77,9 @@
         } else if (m.kind === 'command-result') {
             const conn = pendingCmd.get(m.rid);
             if (conn) { pendingCmd.delete(m.rid); try { conn.send({ type: 'system', action: 'command-result', rid: m.vrid, ok: !!m.ok, out: m.out || '', code: m.code, cwd: m.cwd }); } catch (e) {} }
+        } else if (m.kind === 'clipboard-data') {
+            const conn = pendingCmd.get(m.rid);
+            if (conn) { pendingCmd.delete(m.rid); try { conn.send({ type: 'system', action: 'clipboard-data', rid: m.vrid, text: m.text || '' }); } catch (e) {} }
         }
     }
     function dropClient(conn) {
@@ -267,6 +270,11 @@
                         const fwd = { kind: 'command', action: data.action, cmd: data.cmd, rid: data.rid };
                         if (data.action === 'run-command') { const hrid = ++nextCmdId; pendingCmd.set(hrid, conn); fwd.rid = hrid; fwd.vrid = data.rid; fwd.mode = data.mode; }
                         if (ws && ws.readyState === 1) ws.send(JSON.stringify(fwd));
+                    } else if (data.type === 'clipboard') {
+                        // Clipboard sync. 'set' pushes the operator's clipboard to the host; 'get' pulls the host's back.
+                        if (!ws || ws.readyState !== 1) return;
+                        if (data.action === 'get') { const hrid = ++nextCmdId; pendingCmd.set(hrid, conn); ws.send(JSON.stringify({ kind: 'clipboard', op: 'get', rid: hrid, vrid: data.rid })); }
+                        else if (data.action === 'set') ws.send(JSON.stringify({ kind: 'clipboard', op: 'set', text: data.text }));
                     }
                 }
             });

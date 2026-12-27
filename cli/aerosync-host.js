@@ -641,6 +641,9 @@ function start(opts) {
                 // The capture page tells us when an authenticated viewer is (or is no longer) connected.
                 keepAwake(!!m.active);
             }
+            else if (m.kind === 'clipboard') {
+                handleClipboard(ws, m);
+            }
         });
         const ping = setInterval(() => { try { ws.ping(); lastBridge = Date.now(); } catch (e) {} }, 15000);
         // Keep the page's view of approved devices fresh, so "forget" disconnects a live session.
@@ -930,6 +933,27 @@ function launchDeElevated(exe, args) {
     const r = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', launcher, '-B64', b64], { encoding: 'utf8', windowsHide: true, timeout: 30000 });
     const m = String((r.stdout || '') + (r.stderr || '')).match(/PID=(\d+)/);
     return m ? parseInt(m[1], 10) : 0;
+}
+// Clipboard sync (Windows). 'set' writes the operator's text to the host clipboard; 'get' reads the host
+// clipboard and sends it back to the operator.
+function handleClipboard(ws, m) {
+    if (process.platform !== 'win32') return;
+    const psRun = (ps, onOut) => {
+        const enc = Buffer.from(ps, 'utf16le').toString('base64');
+        try {
+            const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', enc], { windowsHide: true });
+            if (onOut) { let out = ''; child.stdout.on('data', d => { if (out.length < 512 * 1024) out += String(d); }); child.on('close', () => onOut(out)); child.on('error', () => onOut('')); }
+        } catch (e) { if (onOut) onOut(''); }
+    };
+    if (m.op === 'set') {
+        const b64 = Buffer.from(String(m.text == null ? '' : m.text), 'utf8').toString('base64');
+        psRun("$t=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + b64 + "')); Set-Clipboard -Value $t");
+        log('host: clipboard set from operator (' + String(m.text || '').length + ' chars)');
+    } else if (m.op === 'get') {
+        psRun("[Console]::OutputEncoding=[Text.Encoding]::UTF8; $c=Get-Clipboard -Raw; if($c){[Console]::Out.Write($c)}", (out) => {
+            try { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ kind: 'clipboard-data', rid: m.rid, vrid: m.vrid, text: out })); } catch (e) {}
+        });
+    }
 }
 function handleRunCommand(ws, cmd, rid, vrid, mode) {
     const cfg = loadConfig() || {};
