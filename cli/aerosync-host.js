@@ -62,6 +62,17 @@ function token(n, alphabet) {
 }
 function newId() { return 'as-' + token(10, 'abcdefghjkmnpqrstuvwxyz23456789'); }
 function newKey() { return token(10, 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'); }
+// 9-digit AeroSync session ID (never leading 0), shown on the host and typed by a viewer to connect.
+function newSessionId() { let s = String(1 + crypto.randomBytes(1)[0] % 9); for (let i = 1; i < 9; i++) s += crypto.randomBytes(1)[0] % 10; return s; }
+// Manager connect-password: salted scrypt, so the plain password is never stored or sent over the wire.
+function hashPassword(pw, salt) { salt = salt || crypto.randomBytes(16).toString('hex'); return { salt, hash: crypto.scryptSync(String(pw), salt, 32).toString('hex') }; }
+function verifyPassword(pw, salt, hash) {
+    if (!salt || !hash) return false;
+    try { const a = crypto.scryptSync(String(pw), salt, 32); const b = Buffer.from(hash, 'hex'); return a.length === b.length && crypto.timingSafeEqual(a, b); }
+    catch (e) { return false; }
+}
+// A temporary guest name connects on its own (no password) until it expires. Returns the active list, pruning the stale.
+function activeTempUsers(cfg) { const now = Date.now(); return (Array.isArray(cfg.tempUsers) ? cfg.tempUsers : []).filter(t => t && t.name && (!t.exp || t.exp > now)); }
 // Friendly username/email -> stable peer id (same transform the web client uses).
 function aeroId(raw) {
     raw = (raw || '').trim().toLowerCase();
@@ -77,8 +88,21 @@ function userSlug(cfg) { const a = aeroId(cfg.username || ''); return a.indexOf(
 function allUserSlugs(cfg) {
     const names = (Array.isArray(cfg.usernames) && cfg.usernames.length) ? cfg.usernames : (cfg.username ? [cfg.username] : []);
     const slugs = [];
-    for (const n of names) { const a = aeroId(n); const s = a.indexOf('u-') === 0 ? a.slice(2) : ''; if (s && slugs.indexOf(s) < 0) slugs.push(s); }
+    const add = n => { const a = aeroId(n); const s = a.indexOf('u-') === 0 ? a.slice(2) : ''; if (s && slugs.indexOf(s) < 0) slugs.push(s); };
+    for (const n of names) add(n);
+    if (PKG) {   // exe edition: make the 9-digit session ID and any active temp names connectable via the roster
+        if (cfg.sessionId) add(String(cfg.sessionId));
+        for (const t of activeTempUsers(cfg)) add(t.name);
+    }
     return slugs;
+}
+// Enforced host-side on the authed channel: a correct manager password, OR a still-valid temp name, admits a viewer.
+function checkAccess(cfg, access) {
+    if (!(PKG && cfg.access && cfg.access.hash)) return { ok: true };   // not gated (npm edition, or no password set yet)
+    access = access || {};
+    if (access.password != null && verifyPassword(access.password, cfg.access.salt, cfg.access.hash)) return { ok: true };
+    if (access.tempUser) { const want = aeroId(access.tempUser); if (activeTempUsers(cfg).some(t => aeroId(t.name) === want)) return { ok: true }; }
+    return { ok: false, reason: 'access' };
 }
 function devTag(cfg) { return (cfg.uid || '').replace(/-/g, '').slice(0, 8); }
 function deviceId(cfg) {
@@ -255,6 +279,7 @@ function ensureConfig(opts) {
               name: (opts.name || uname || os.hostname()).slice(0, 40),
               turn: '', signaling: '', forceRelay: false,
               allowControl: true, fps: 15, port: DEFAULT_PORT, captureSource: 'Entire screen', browser: '' };
+        if (PKG) c.sessionId = newSessionId();   // exe edition: stable numeric ID viewers type to connect
         saveConfig(c);
         c.__new = true;
     } else {
@@ -262,6 +287,7 @@ function ensureConfig(opts) {
         if (c.key) { c.key = ''; changed = true; }  // Access Keys removed: username alone connects (optional: approveDevices)
         if (!c.uid) { c.uid = crypto.randomUUID(); changed = true; }                 // stable support UID (older installs)
         if (!Array.isArray(c.usernames)) { c.usernames = c.username ? [c.username] : []; changed = true; } // multi-username list
+        if (PKG && !c.sessionId) { c.sessionId = newSessionId(); changed = true; }   // exe edition gained a session ID
         if (changed) saveConfig(c);
     }
     return c;
@@ -333,6 +359,12 @@ function printInfo(c) {
     const unames = (Array.isArray(c.usernames) && c.usernames.length) ? c.usernames : (c.username ? [c.username] : []);
     if (unames.length) console.log('  Username(s) : ' + unames.join(', ') + '   <- others type any of these, then pick this system');
     console.log('  Device ID   : ' + deviceId(c) + (c.username ? '   (this machine)' : ''));
+    if (PKG && c.sessionId) {
+        console.log('  Session ID  : ' + c.sessionId + '   <- viewers type this, then the password');
+        console.log('  Password    : ' + (c.access && c.access.hash ? 'set (required to connect)' : 'NOT set  ->  aerosync-host set-password'));
+        const tmp = activeTempUsers(c);
+        if (tmp.length) console.log('  Temp names  : ' + tmp.map(t => t.name).join(', ') + '   (password-free, time-limited)');
+    }
     console.log('  Connect from: ' + WEB_CLIENT + '  (Client -> type ' + (c.username ? 'the username, then choose a system' : 'the ID') + ')');
     console.log('  TURN        : ' + (c.turn ? 'configured' : 'default relay (works across networks)'));
     console.log('');
@@ -587,6 +619,7 @@ function start(opts) {
             const sigs = [parseSignaling(cfg.signaling), DEFAULT_SIGNALING].filter(Boolean);
             res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
             return res.end(JSON.stringify({ id: deviceId(cfg), key: '', fps: cfg.fps, allowControl: cfg.allowControl !== false, approveDevices: cfg.approveDevices === true,
+                requireAccess: PKG && !!(cfg.access && cfg.access.hash),   // exe edition: viewer must send a password or temp name (validated host-side)
                 forceRelay: !!cfg.forceRelay, requireLogin: cfg.requireLogin === true, authPubKey,
                 allowAdminRequests: cfg.allowAdminRequests !== false && process.platform === 'win32',
                 allowRemoteCommands: cfg.allowRemoteCommands !== false,
@@ -614,6 +647,12 @@ function start(opts) {
             else if (m.kind === 'log') log('host: ' + m.msg);
             else if (m.kind === 'auth-check' && /^[0-9a-f]{64}$/.test(m.fp))
                 requestApproval(m.fp, m.name, r => { if (ws.readyState === 1) ws.send(JSON.stringify(Object.assign({ kind: 'auth-result', rid: m.rid }, r))); });
+            else if (m.kind === 'access-check') {
+                // Validate the viewer's connect credential (manager password or temp name) against the current config.
+                const r = checkAccess(loadConfig() || cfg, m.access);
+                if (!r.ok) log('refused a connection: wrong password / no valid temporary access');
+                if (ws.readyState === 1) ws.send(JSON.stringify({ kind: 'access-result', rid: m.rid, ok: r.ok, reason: r.reason }));
+            }
             else if (m.kind === 'status' && m.state === 'capture-failed')
                 log('hint: screen capture blocked. Try: aerosync-host config captureSource "Screen 1"  (multi-monitor) or run with --show');
             else if (m.kind === 'command' && m.action === 'lock') {
@@ -1144,6 +1183,11 @@ function help() {
   aerosync-host add-user <name> also appear under another username (live, no restart)
   aerosync-host remove-user <name>  stop appearing under a username
   aerosync-host users           list this system's usernames
+  aerosync-host set-password [pw]   (.exe edition) require a password to connect; omit pw to type it hidden
+  aerosync-host clear-password      (.exe edition) stop requiring a connect password
+  aerosync-host temp-user [mins]    (.exe edition) make a one-off guest name (no password), default 60 min
+  aerosync-host temp-users          (.exe edition) list active temporary names
+  aerosync-host revoke-temp <name|all>  (.exe edition) cancel a temporary name
   aerosync-host devices         list the devices allowed to connect
   aerosync-host approve         allow the waiting device (same as clicking Approve)
   aerosync-host forget <n|all>  remove an allowed device
@@ -1158,6 +1202,7 @@ function parseArgs(argv) {
         const a = argv[i];
         if (a === '--name') opts.name = argv[++i];
         else if (a === '--user') opts.user = argv[++i];
+        else if (a === '--pw' || a === '--password') opts.pw = argv[++i];
         else if (a === '--port') opts.port = parseInt(argv[++i], 10);
         else if (a === '--show') opts.show = true;
         else if (a === '--elevated') opts.elevated = true;
@@ -1171,6 +1216,16 @@ function parseArgs(argv) {
     return { opts, pos };
 }
 
+// Read a line without echoing it (for passwords typed interactively).
+function promptHidden(q) {
+    return new Promise(resolve => {
+        const rl = require('readline').createInterface({ input: process.stdin, output: process.stdout });
+        rl._writeToOutput = () => {};           // mute the echo of what's typed
+        process.stdout.write(q);                // direct write bypasses the mute so the prompt still shows
+        rl.question('', ans => { rl.close(); process.stdout.write('\n'); resolve(ans); });
+    });
+}
+
 const { opts, pos } = parseArgs(process.argv.slice(2));
 const cmd = pos[0] || 'start';
 switch (cmd) {
@@ -1180,7 +1235,9 @@ switch (cmd) {
         const setupUser = (opts.user || pos.slice(1).join(' ')).trim(); // one-step: aerosync-host setup <username>
         if (setupUser) { const nid = aeroId(setupUser); if (nid) { c.username = setupUser; c.id = nid; c.usernames = [setupUser]; delete c.__new; saveConfig(c); } }
         if (opts.name && c.name !== opts.name) { c.name = opts.name.slice(0, 40); delete c.__new; saveConfig(c); }
+        if (PKG && opts.pw && String(opts.pw).trim().length >= 4) { c.access = hashPassword(String(opts.pw).trim()); delete c.__new; saveConfig(c); }
         printInfo(c);
+        if (PKG && !(c.access && c.access.hash)) console.log('Set a connect password so only you can connect:  aerosync-host set-password');
         // Admin mode is ON by default on Windows (so the host can control admin apps). One UAC
         // approval at setup; the scheduled task keeps it elevated at every sign-in afterward.
         // Opt out with: aerosync-host setup <name> --no-admin
@@ -1256,6 +1313,42 @@ switch (cmd) {
     case 'users': { const c = ensureConfig(opts); const list = (Array.isArray(c.usernames) && c.usernames.length) ? c.usernames : (c.username ? [c.username] : []);
         console.log(list.length ? ('Usernames for this system:\n  ' + list.map((u, i) => u + (i === 0 ? '   (primary)' : '')).join('\n  ')) : 'No usernames set. Add one: aerosync-host set-user <name>');
         break; }
+    case 'set-password': {
+        const c = ensureConfig(opts);
+        if (!PKG) { console.log('Connect passwords apply to the installed .exe edition only.'); break; }
+        const apply = pw => {
+            pw = (pw || '').trim();
+            if (pw.length < 4) { console.log('Password must be at least 4 characters.'); process.exit(1); }
+            c.access = hashPassword(pw); delete c.__new; saveConfig(c);
+            console.log('Connect password set. Viewers now need Session ID ' + c.sessionId + ' + this password (or a temporary name).');
+            console.log(livePid() ? '  (applies immediately - no restart needed)' : '  (start the host to go online: aerosync-host bg)');
+        };
+        const inline = (opts.pw || pos.slice(1).join(' ')).trim();
+        if (inline) apply(inline); else promptHidden('New connect password: ').then(apply);
+        break; }
+    case 'clear-password': { const c = ensureConfig(opts);
+        if (c.access) { delete c.access; saveConfig(c); console.log('Connect password removed - the exe host no longer requires one.'); }
+        else console.log('No connect password was set.'); break; }
+    case 'temp-user': {
+        const c = ensureConfig(opts);
+        if (!PKG) { console.log('Temporary access names apply to the installed .exe edition only.'); break; }
+        const mins = Math.max(1, Math.min(1440, parseInt(pos[1], 10) || 60));
+        c.tempUsers = activeTempUsers(c);   // prune expired first
+        const name = 'tmp-' + token(5, 'abcdefghjkmnpqrstuvwxyz23456789');
+        c.tempUsers.push({ name, exp: Date.now() + mins * 60000 }); delete c.__new; saveConfig(c);
+        console.log('Temporary access name: ' + name);
+        console.log('  Valid ' + mins + ' min. A viewer types just this name - no password, no Session ID.');
+        console.log(livePid() ? '  (active within ~20s)' : '  (start the host to go online: aerosync-host bg)');
+        break; }
+    case 'temp-users': { const c = ensureConfig(opts); const list = activeTempUsers(c); const now = Date.now();
+        console.log(list.length ? ('Active temporary names:\n  ' + list.map(t => t.name + '   expires in ' + Math.round((t.exp - now) / 60000) + ' min').join('\n  ')) : 'No active temporary names. Create one: aerosync-host temp-user [minutes]');
+        break; }
+    case 'revoke-temp': { const c = ensureConfig(opts); const arg = (pos[1] || '').trim();
+        if (!arg) { console.log('Usage: aerosync-host revoke-temp <name|all>'); break; }
+        if (arg === 'all') { c.tempUsers = []; saveConfig(c); console.log('All temporary names revoked.'); break; }
+        const want = aeroId(arg), before = activeTempUsers(c).length;
+        c.tempUsers = activeTempUsers(c).filter(t => aeroId(t.name) !== want); saveConfig(c);
+        console.log(c.tempUsers.length < before ? 'Revoked.' : 'Not found (or already expired).'); break; }
     case 'version': console.log(VERSION); break;
     default: help();
 }

@@ -8,6 +8,7 @@
     let idRetries = 0, sigIndex = 0, sigRetries = 0, nextRid = 0;
     const calls = new Set();
     const waitingAuth = new Map();  // rid -> callback(result) while the Node process decides
+    const waitingAccess = new Map();  // rid -> callback(result) while the Node process validates a connect credential
     const authedConns = new Set();  // approved, currently connected clients
     const waitingForScreen = new Set(); // viewers that connected while the screen could not be captured
     let captureFailed = false;
@@ -61,12 +62,23 @@
         waitingAuth.set(rid, cb);
         ws.send(JSON.stringify({ kind: 'auth-check', rid, fp, name }));
     }
+    function askAccess(access, cb) {
+        if (!ws || ws.readyState !== 1) return cb({ ok: false });
+        const rid = ++nextRid;
+        waitingAccess.set(rid, cb);
+        ws.send(JSON.stringify({ kind: 'access-check', rid, access: access || {} }));
+    }
     function onNodeMessage(ev) {
         let m; try { m = JSON.parse(ev.data); } catch (e) { return; }
         if (m.kind === 'auth-result') {
             const cb = waitingAuth.get(m.rid);
             if (!cb) return;
             if (!m.pending) waitingAuth.delete(m.rid);
+            cb(m);
+        } else if (m.kind === 'access-result') {
+            const cb = waitingAccess.get(m.rid);
+            if (!cb) return;
+            waitingAccess.delete(m.rid);
             cb(m);
         } else if (m.kind === 'control-paused') {
             authedConns.forEach(c => { try { c.send({ type: 'system', action: 'control-paused' }); } catch (e) {} });
@@ -107,6 +119,8 @@
         ws.onclose = () => {
             waitingAuth.forEach(cb => cb({ ok: false, reason: 'busy' }));
             waitingAuth.clear();
+            waitingAccess.forEach(cb => cb({ ok: false, reason: 'busy' }));
+            waitingAccess.clear();
             setTimeout(connectBridge, 2000);
         };
     }
@@ -218,6 +232,18 @@
             conn.__nonce = hex(crypto.getRandomValues(new Uint8Array(32)));
             try { conn.send({ type: 'system', action: 'challenge', nonce: conn.__nonce }); } catch (e) {}
         }
+        // exe edition: require a valid credential (manager password or temp name) before admitting. Validated by the Node host.
+        function proceed(conn, data) {
+            if (cfg.requireAccess && !conn.__accessOk) {
+                askAccess(data.access, r => {
+                    if (!conn.open) return;
+                    if (!r || !r.ok) { log('refused a connection: wrong password / no valid temporary access'); return refuse(conn, 'access'); }
+                    conn.__accessOk = true; admit(conn, data);
+                });
+                return;
+            }
+            admit(conn, data);
+        }
         function startStream(conn) {
             if (!captureLive()) { // never hand out a dead picture; start when the screen is back
                 log('client waiting for the screen');
@@ -243,11 +269,11 @@
                     if (cfg.requireLogin && !conn.__loginOk) {
                         verifyLogin(data.loginToken, p.id).then(ok => {
                             if (!ok) { log('refused a connection without a valid login'); return refuse(conn, 'login'); }
-                            conn.__loginOk = true; admit(conn, data);
+                            conn.__loginOk = true; proceed(conn, data);
                         });
                         return;
                     }
-                    admit(conn, data);
+                    proceed(conn, data);
                     return;
                 }
                 if (data.type === 'system' && data.action === 'challenge-response') {

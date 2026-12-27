@@ -405,8 +405,10 @@ const AUTH_MESSAGES = {
     timeout: 'Nobody clicked Approve on the host PC in time. Connect again to retry.',
     busy: 'The host PC is not taking new device requests right now. Wait a little and retry.',
     update: 'This page is out of date. Refresh it and connect again.',
-    login: 'This system requires login. Log in above and connect from "My systems".'
+    login: 'This system requires login. Log in above and connect from "My systems".',
+    access: 'This system needs a password, or a temporary access name.'
 };
+let pendingAccess = null;   // {forId, cred:{password}|{tempUser}} — credential for a password-protected (.exe) host, scoped to that host
 let idRetries = 0, authFails = 0, authLockedUntil = 0, pendingClientId = null, pendingConn = null;
 let keepClientStatus = false;
 let autoRetry = null, autoRetryTimer = null, pendingAutoDevice = null;
@@ -761,6 +763,43 @@ document.addEventListener('visibilitychange', () => {
     initPeer();
 });
 
+// A password-protected (.exe) host refused us: ask for the password or a temporary access name, then retry that host.
+function promptAccessAndRetry() {
+    const target = relaySearch && relaySearch.id;
+    if (!target) return;
+    const existing = document.getElementById('access-modal'); if (existing) existing.remove();
+    const ov = document.createElement('div');
+    ov.id = 'access-modal';
+    ov.style.cssText = 'position:fixed;inset:0;z-index:10001;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,0.6);';
+    ov.innerHTML = '<div style="background:#161b22;border:1px solid #30363d;border-radius:12px;padding:20px;width:min(90vw,340px);color:#c9d1d9;box-shadow:0 10px 40px rgba(0,0,0,0.5);">'
+        + '<div style="font-size:1rem;font-weight:600;margin-bottom:4px;">This system needs access</div>'
+        + '<div style="font-size:0.8rem;color:#8b949e;margin-bottom:14px;">Enter the connect password, or a temporary access name.</div>'
+        + '<label style="font-size:0.75rem;color:#8b949e;">Password</label>'
+        + '<input id="access-pw" type="password" autocomplete="off" style="width:100%;box-sizing:border-box;margin:4px 0 12px;">'
+        + '<div style="text-align:center;font-size:0.72rem;color:#6e7681;margin-bottom:8px;">— or —</div>'
+        + '<label style="font-size:0.75rem;color:#8b949e;">Temporary access name</label>'
+        + '<input id="access-temp" type="text" autocomplete="off" placeholder="tmp-xxxxx" style="width:100%;box-sizing:border-box;margin:4px 0 16px;">'
+        + '<div style="display:flex;gap:8px;">'
+        + '<button id="access-cancel" style="flex:1;padding:9px;border-radius:8px;border:1px solid #30363d;background:transparent;color:#c9d1d9;cursor:pointer;">Cancel</button>'
+        + '<button id="access-go" style="flex:1;padding:9px;border-radius:8px;border:none;background:#238636;color:#fff;cursor:pointer;">Connect</button>'
+        + '</div></div>';
+    document.body.appendChild(ov);
+    const pw = ov.querySelector('#access-pw'), temp = ov.querySelector('#access-temp');
+    pw.focus();
+    const close = () => ov.remove();
+    const submit = () => {
+        const p = pw.value, t = temp.value.trim();
+        if (!p && !t) { pw.focus(); return; }
+        pendingAccess = { forId: target, cred: p ? { password: p } : { tempUser: t } };
+        close();
+        connectToHost(target, (relaySearch && relaySearch.key) || '', false);
+    };
+    ov.querySelector('#access-cancel').addEventListener('click', close);
+    ov.querySelector('#access-go').addEventListener('click', submit);
+    pw.addEventListener('keydown', e => { if (e.key === 'Enter') submit(); });
+    temp.addEventListener('keydown', e => { if (e.key === 'Enter') submit(); });
+}
+
 function connectToHost(hostId, key, isAuto = false, isRelayHop = false) {
     clearTimeout(autoRetryTimer);
     if (!isRelayHop) relaySearch = { id: hostId, key, isAuto, hops: 0, pending: false };
@@ -803,7 +842,8 @@ function connectToHost(hostId, key, isAuto = false, isRelayHop = false) {
             let pubKey; // hosts before 1.1.4 ignore it
             try { pubKey = (await getDeviceKey()).pub; } catch (e) { diag('device key unavailable: ' + e.message); }
             if (conn.open) {
-                conn.send({ type: 'system', action: 'request-stream', clientId: peer.id, key: key || '', pubKey, deviceName: describeDevice(), loginToken: pendingLoginToken });
+                const access = (pendingAccess && pendingAccess.forId === hostId) ? pendingAccess.cred : undefined;
+                conn.send({ type: 'system', action: 'request-stream', clientId: peer.id, key: key || '', pubKey, deviceName: describeDevice(), loginToken: pendingLoginToken, access });
             }
         }, 500);
     });
@@ -869,6 +909,7 @@ function connectToHost(hostId, key, isAuto = false, isRelayHop = false) {
             clientStatusText.textContent = AUTH_MESSAGES[data.reason] || (data.locked ? 'Too many wrong keys. Wait a minute and retry.' : 'Wrong Access Key for this host.');
             clientStatusMsg.style.color = '#f85149';
             connectBtn.disabled = false;
+            if (data.reason === 'access') { pendingAccess = null; promptAccessAndRetry(); }
         } else if (data.action === 'waiting') {
             clientStatusText.textContent = data.reason === 'no-screen'
                 ? 'Connected, but that PC\'s screen is not available, probably because it is locked. The picture appears after someone unlocks it.'
