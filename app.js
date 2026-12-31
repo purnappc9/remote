@@ -895,11 +895,12 @@ function connectToHost(hostId, key, isAuto = false, isRelayHop = false) {
         } else if (data.action === 'command-result') {
             renderCmdResult(data);
         } else if (data.action === 'clipboard-data') {
+            const hostText = data.text || '';
             if (navigator.clipboard && navigator.clipboard.writeText) {
-                navigator.clipboard.writeText(data.text || '')
+                navigator.clipboard.writeText(hostText)
                     .then(() => showSessionNote('Host clipboard copied to this device', 2000))
-                    .catch(() => showSessionNote('Could not write to clipboard — check browser permission', 3000));
-            } else { showSessionNote('Clipboard not available in this browser', 3000); }
+                    .catch(() => clipboardBox('out', hostText));   // async write blocked outside a gesture → manual copy
+            } else { clipboardBox('out', hostText); }
         } else if (data.action === 'file-begin') {
             incomingFiles[data.rid] = { chunks: [], name: data.name || 'download' };
         } else if (data.action === 'file-chunk') {
@@ -1077,12 +1078,45 @@ const clipToHost = document.getElementById('clip-to-host');
 const clipFromHost = document.getElementById('clip-from-host');
 let clipRid = 0;
 const incomingFiles = {}; let fileRid = 0;
+// Fallback clipboard box. Browsers block navigator.clipboard when it isn't inside a user gesture
+// (pulling the host clipboard happens in an async network callback, so writeText throws) and some
+// browsers can't readText at all — this textarea covers both: copy-out (readonly) and paste-in (editable).
+function clipboardBox(mode, text) {
+    const old = document.getElementById('clip-box'); if (old) old.remove();
+    const out = mode === 'out';
+    const ov = document.createElement('div');
+    ov.id = 'clip-box';
+    ov.style.cssText = 'position:fixed;inset:0;z-index:10001;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,0.6);';
+    ov.innerHTML = '<div style="background:#161b22;border:1px solid #30363d;border-radius:12px;padding:16px;width:min(92vw,440px);color:#c9d1d9;">'
+        + '<div style="font-size:0.9rem;font-weight:600;margin-bottom:8px;">' + (out ? 'Host clipboard — copy it here' : 'Paste text to send to the host') + '</div>'
+        + '<textarea id="clip-box-text" ' + (out ? 'readonly' : 'placeholder="Paste here (Ctrl+V), then Send"') + ' style="width:100%;height:130px;box-sizing:border-box;background:#0d1117;color:#c9d1d9;border:1px solid #30363d;border-radius:8px;padding:8px;font-family:monospace;font-size:0.8rem;"></textarea>'
+        + '<div style="display:flex;gap:8px;margin-top:10px;">'
+        + '<button id="clip-box-go" style="flex:1;padding:9px;border-radius:8px;border:none;background:#238636;color:#fff;cursor:pointer;">' + (out ? 'Copy' : 'Send to host') + '</button>'
+        + '<button id="clip-box-close" style="flex:1;padding:9px;border-radius:8px;border:1px solid #30363d;background:transparent;color:#c9d1d9;cursor:pointer;">Close</button>'
+        + '</div></div>';
+    document.body.appendChild(ov);
+    const ta = ov.querySelector('#clip-box-text');
+    if (out) { ta.value = text || ''; ta.focus(); ta.select(); } else ta.focus();
+    ov.querySelector('#clip-box-close').addEventListener('click', () => ov.remove());
+    ov.querySelector('#clip-box-go').addEventListener('click', () => {
+        if (out) {
+            ta.focus(); ta.select();
+            let ok = false; try { ok = document.execCommand('copy'); } catch (e) {}
+            if (ok) { showSessionNote('Copied', 1500); ov.remove(); }
+            else if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(ta.value).then(() => { showSessionNote('Copied', 1500); ov.remove(); }).catch(() => showSessionNote('Press Ctrl+C to copy', 2500));
+            else showSessionNote('Press Ctrl+C to copy', 2500);
+        } else {
+            if (dataConnection && dataConnection.open) { dataConnection.send({ type: 'clipboard', action: 'set', text: ta.value }); showSessionNote('Sent clipboard to host', 2000); }
+            ov.remove();
+        }
+    });
+}
 if (clipToHost) clipToHost.addEventListener('click', () => {
     if (!isConnected || !dataConnection || !dataConnection.open) return;
-    if (!navigator.clipboard || !navigator.clipboard.readText) { showSessionNote('Clipboard read not available in this browser', 3000); return; }
+    if (!navigator.clipboard || !navigator.clipboard.readText) { clipboardBox('in'); return; }
     navigator.clipboard.readText()
         .then(t => { dataConnection.send({ type: 'clipboard', action: 'set', text: t }); showSessionNote('Sent clipboard to host', 2000); })
-        .catch(() => showSessionNote('Could not read clipboard — check browser permission', 3000));
+        .catch(() => clipboardBox('in'));   // permission denied / not focused → let the user paste manually
 });
 if (clipFromHost) clipFromHost.addEventListener('click', () => {
     if (!isConnected || !dataConnection || !dataConnection.open) return;
