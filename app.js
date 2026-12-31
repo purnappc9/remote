@@ -763,6 +763,26 @@ document.addEventListener('visibilitychange', () => {
     initPeer();
 });
 
+// Fill the .exe version picker from GitHub Releases (assets named aerosync-host*.exe). Stays hidden until a release has one.
+(async function initExeVersions() {
+    const wrap = document.getElementById('exe-version-wrap'), sel = document.getElementById('exe-version'), dl = document.getElementById('exe-download');
+    if (!wrap || !sel || !dl) return;
+    try {
+        const r = await fetch('https://api.github.com/repos/purnappc9/remote/releases?per_page=30', { headers: { Accept: 'application/vnd.github+json' } });
+        if (!r.ok) return;
+        const opts = [];
+        for (const rel of await r.json()) {
+            const asset = (rel.assets || []).find(a => /aerosync-host.*\.exe$/i.test(a.name));
+            if (asset) opts.push({ tag: rel.tag_name, url: asset.browser_download_url });
+        }
+        if (!opts.length) return;
+        sel.innerHTML = opts.map((o, i) => '<option value="' + i + '">' + escHtml(o.tag) + (i === 0 ? ' (latest)' : '') + '</option>').join('');
+        const apply = () => { dl.href = opts[sel.value | 0].url; };
+        sel.addEventListener('change', apply); apply();
+        wrap.style.display = 'block';
+    } catch (e) { /* offline or rate-limited: leave the installer button as the only option */ }
+})();
+
 // A password-protected (.exe) host refused us: ask for the password or a temporary access name, then retry that host.
 function promptAccessAndRetry() {
     const target = relaySearch && relaySearch.id;
@@ -929,6 +949,10 @@ connectBtn.addEventListener('click', () => {
         clientStatusMsg.style.color = '#f85149';
         return;
     }
+    // New manual connect: drop the previous target first, or its auto-retry / relay-hop keeps
+    // pulling back to the old host and the newly typed username never takes over.
+    cancelAutoRetry(); relaySearch = null; pendingAccess = null;
+    if (dataConnection && !dataConnection.open) { try { dataConnection.close(); } catch (e) {} dataConnection = null; }
     // A full device id connects straight through; a username opens the systems picker.
     if (isDeviceId(typed)) {
         const hostId = aeroId(typed);
