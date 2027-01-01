@@ -56,10 +56,16 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '24'   # Node 22's SEA injection on the signed Windows node.exe ships a dead payload; 24 works
       - name: Build aerosync-host.exe (SEA)
         shell: pwsh
         run: powershell -ExecutionPolicy Bypass -File scripts/build-exe.ps1
+      - name: Verify the SEA actually runs (fail the build if the payload is dead)
+        shell: pwsh
+        run: |
+          $v = (& dist/aerosync-host.exe version 2>&1 | Out-String).Trim()
+          Write-Output "exe reports: $v"
+          if ($v -notmatch '^\d+\.\d+\.\d+') { Write-Error "SEA is broken - 'version' did not print a version"; exit 1 }
       - name: Attach the .exe to the release
         uses: softprops/action-gh-release@v2
         with:
