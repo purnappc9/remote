@@ -1233,7 +1233,6 @@ function printReady(c) {
     console.log('  \u2713 AeroSync is running on this PC.');
     if (unames.length) console.log('    Connect: open ' + WEB_CLIENT + ' , type "' + unames[0] + '", then pick this PC.');
     if (PKG && c.sessionId) console.log('    or Session ID ' + c.sessionId + (c.access && c.access.hash ? ' + your password' : '  (set one: aerosync-host set-password)'));
-    console.log('    Details: aerosync-host info   \u2022   Stop: aerosync-host stop');
     console.log('');
 }
 // Read a line without echoing it (for passwords typed interactively).
