@@ -261,7 +261,7 @@ function forceUpdate() {
     }
     console.log('Updating aerosync-host to the latest version...');
     const res = spawnSync(npmCmd(), ['install', '-g', 'aerosync-host@latest'], { stdio: 'inherit', shell: process.platform === 'win32' });
-    console.log(res.status === 0 ? 'Updated. Run "aerosync-host stop" then "aerosync-host bg" to apply.' : 'Update failed.');
+    console.log(res.status === 0 ? 'Updated. Run "aerosync-host restart" to apply.' : 'Update failed.');
 }
 
 function loadConfig() {
@@ -838,6 +838,26 @@ function background() {
     else spawn(process.execPath, selfArgs('start'), opts).unref();
     if (!QUIET) console.log('Host started in the background. Log: ' + LOGFILE);
 }
+// Stop the running host and start a fresh one — one command instead of "stop" then "bg" (e.g. after update).
+function restart() {
+    const pid = livePid();
+    if (!pid) { console.log('No host was running — starting one.'); background(); return; }
+    // Elevated host (scheduled task): one admin prompt to stop, then the task relaunches it elevated.
+    if (process.platform === 'win32' && !isElevated() && taskExists()) {
+        console.log('This host runs as administrator; a permission prompt will appear to restart it.');
+        const r = runAdminStep('stop', () => { killAllHosts(); try { fs.unlinkSync(PIDFILE); } catch (e) {} });
+        if (!(r && r.startsWith('ok'))) { console.log('Could not stop the running host.'); return; }
+        spawnSync('schtasks', ['/Run', '/TN', TASK_NAME], { windowsHide: true });
+        console.log('Host restarted.');
+        return;
+    }
+    // Normal host: kill it, clear its pid, then relaunch in the background.
+    try { if (process.platform === 'win32') killTree(pid); else process.kill(pid, 'SIGTERM'); } catch (e) {}
+    killLeftovers();
+    try { const cur = parseInt(fs.readFileSync(PIDFILE, 'utf8'), 10); if (cur === pid) { fs.unlinkSync(PIDFILE); try { fs.unlinkSync(HEARTBEAT); } catch (e) {} } } catch (e) {}
+    console.log('Stopped — relaunching…');
+    setTimeout(() => background(), 1000);
+}
 function stop() {
     const pid = livePid();
     if (!pid) { const k = killLeftovers(); if (!QUIET) console.log(k ? 'Host stopped.' : 'No running host found.'); try { fs.unlinkSync(PIDFILE); } catch (e) {} return; }
@@ -1273,6 +1293,7 @@ function help() {
                                 (add --no-admin to skip admin and set up in normal mode)
   aerosync-host info            show username, UID and ID
   aerosync-host bg              start in the background
+  aerosync-host restart         stop and start again (after an update)
   aerosync-host stop            stop the background host
   aerosync-host status          running? + last log lines
   aerosync-host update          update now to the latest version (auto-updates on its own too)
@@ -1399,6 +1420,7 @@ switch (cmd) {
     }
     case 'info': printInfo(ensureConfig(opts)); break;
     case 'bg': case 'background': ensureConfig(opts); background(); break;
+    case 'restart': ensureConfig(opts); restart(); break;
     case 'stop': if (opts.do) { killAllHosts(); try { fs.unlinkSync(PIDFILE); } catch (e) {} writeResult('ok'); } else stop(); break;
     case 'status': status(); break;
     case 'update': forceUpdate(); break;
@@ -1410,7 +1432,7 @@ switch (cmd) {
     case 'unelevate': if (opts.do) unelevateApply(); else unelevate(); break;
     case 'set-turn': { const c = ensureConfig(opts); const v = pos.slice(1).join(' ');
         if (v && !parseIceServers(v).length) { console.log('Could not parse that TURN value.'); process.exit(1); }
-        c.turn = v; delete c.__new; saveConfig(c); console.log(v ? `TURN saved (${parseIceServers(v).length} server(s)). Restart: aerosync-host stop && aerosync-host bg` : 'TURN cleared.'); break; }
+        c.turn = v; delete c.__new; saveConfig(c); console.log(v ? `TURN saved (${parseIceServers(v).length} server(s)). Restart: aerosync-host restart` : 'TURN cleared.'); break; }
     case 'use-server': { const c = ensureConfig(opts); let sig = pos[1], ice = pos.slice(2).join(' ');
         if (sig && !ice) { try { const j = JSON.parse(Buffer.from(sig, 'base64').toString('utf8')); sig = j.s; ice = JSON.stringify(j.i); } catch (e) {} }
         if (!parseSignaling(sig) || !parseIceServers(ice).length) { console.log('Usage: aerosync-host use-server <code printed by server/setup-oracle.sh>'); process.exit(1); }
@@ -1432,7 +1454,7 @@ switch (cmd) {
         if (!nid) { console.log('Usage: aerosync-host set-user <username-or-email>'); process.exit(1); }
         const extras = (Array.isArray(c.usernames) ? c.usernames : []).filter(u => aeroId(u) !== nid);
         c.username = nu; c.id = nid; c.usernames = [nu].concat(extras); delete c.__new; saveConfig(c); printInfo(c);
-        console.log('Primary username is now: ' + nu + '   Restart: aerosync-host stop && aerosync-host bg'); break; }
+        console.log('Primary username is now: ' + nu + '   Restart: aerosync-host restart'); break; }
     case 'add-user': { const c = ensureConfig(opts); const nu = pos.slice(1).join(' ').trim(); const nid = aeroId(nu);
         if (!nid) { console.log('Usage: aerosync-host add-user <username-or-email>'); process.exit(1); }
         if (!Array.isArray(c.usernames)) c.usernames = c.username ? [c.username] : [];
@@ -1450,7 +1472,7 @@ switch (cmd) {
         const wasPrimary = aeroId(c.username) === nid;
         if (wasPrimary) { c.username = c.usernames[0] || ''; if (c.username) c.id = aeroId(c.username); }
         saveConfig(c);
-        console.log('Removed "' + nu + '".' + (wasPrimary ? '  Primary changed -> restart: aerosync-host stop && aerosync-host bg' : '  (applies within ~20s)'));
+        console.log('Removed "' + nu + '".' + (wasPrimary ? '  Primary changed -> restart: aerosync-host restart' : '  (applies within ~20s)'));
         break; }
     case 'users': { const c = ensureConfig(opts); const list = (Array.isArray(c.usernames) && c.usernames.length) ? c.usernames : (c.username ? [c.username] : []);
         console.log(list.length ? ('Usernames for this system:\n  ' + list.map((u, i) => u + (i === 0 ? '   (primary)' : '')).join('\n  ')) : 'No usernames set. Add one: aerosync-host set-user <name>');
