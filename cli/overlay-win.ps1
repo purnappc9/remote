@@ -37,8 +37,11 @@ $form.StartPosition = 'Manual'
 $form.Bounds = $bounds
 $form.TopMost = $true
 $form.ShowInTaskbar = $false
-$form.BackColor = [System.Drawing.Color]::Magenta
-$form.TransparencyKey = [System.Drawing.Color]::Magenta   # fully see-through where nothing is drawn
+# Off-magenta transparency key: a colour a user would never pick in the annotation palette, so real
+# pen colours (including pure magenta #ff00ff) always render instead of turning see-through.
+$keyColor = [System.Drawing.Color]::FromArgb(253, 1, 254)
+$form.BackColor = $keyColor
+$form.TransparencyKey = $keyColor   # fully see-through where nothing is drawn
 
 # Shared UI-thread state (only the timer tick below mutates these, so no locking needed).
 $state = @{ shapes = New-Object System.Collections.ArrayList; laser = $null; laserAt = 0 }
