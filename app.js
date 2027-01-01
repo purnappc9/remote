@@ -931,6 +931,9 @@ function connectToHost(hostId, key, isAuto = false, isRelayHop = false) {
             cmdEnabled = !!data.remoteCommands;  // no visible button; the hidden shortcut only works when this is true
         } else if (data.action === 'command-result') {
             renderCmdResult(data);
+        } else if (data.action === 'devices-result') {
+            const cb = pendingDevices[data.rid];
+            if (cb) { delete pendingDevices[data.rid]; cb(data); }
         } else if (data.action === 'clipboard-data') {
             const hostText = data.text || '';
             if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -1187,15 +1190,104 @@ if (fileToHostBtn && fileUploadInput) {
         fileUploadInput.value = '';
     });
 }
-if (fileFromHostBtn) fileFromHostBtn.addEventListener('click', () => {
-    if (!isConnected || !dataConnection || !dataConnection.open) return;
-    const p = window.prompt("Download from host — enter the full file path, or just a file name in the host's Downloads folder:");
-    if (!p) return;
+function downloadHostFile(p) {
+    if (!p || !isConnected || !dataConnection || !dataConnection.open) return;
     const rid = ++fileRid;
     incomingFiles[rid] = { chunks: [], name: '' };
     dataConnection.send({ type: 'file', action: 'download', path: p, rid });
     showSessionNote('Requesting file from host…', 2500);
+}
+if (fileFromHostBtn) fileFromHostBtn.addEventListener('click', () => {
+    if (!isConnected || !dataConnection || !dataConnection.open) return;
+    const p = window.prompt("Download from host — enter the full file path, or just a file name in the host's Downloads folder:");
+    if (p) downloadHostFile(p);
 });
+
+// ---------- Devices panel: browse the host's drives, peripherals and LAN ----------
+let devRid = 0; const pendingDevices = {};
+function devReq(op, path) {
+    return new Promise(resolve => {
+        if (!dataConnection || !dataConnection.open) return resolve({ ok: false, items: [], msg: 'Not connected' });
+        const rid = ++devRid; pendingDevices[rid] = resolve;
+        dataConnection.send({ type: 'devices', op, path, rid });
+        setTimeout(() => { if (pendingDevices[rid]) { delete pendingDevices[rid]; resolve({ ok: false, items: [], msg: 'Timed out' }); } }, 27000);
+    });
+}
+function fmtBytes(n) { n = Number(n) || 0; const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0; while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; } return (i ? n.toFixed(1) : n) + ' ' + u[i]; }
+function openDevices() {
+    if (!isConnected) return;
+    const old = document.getElementById('dev-modal'); if (old) old.remove();
+    const ov = document.createElement('div');
+    ov.id = 'dev-modal';
+    ov.style.cssText = 'position:fixed;inset:0;z-index:10001;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,0.6);';
+    ov.innerHTML = '<div style="background:#161b22;border:1px solid #30363d;border-radius:12px;width:min(94vw,640px);max-height:86vh;display:flex;flex-direction:column;color:#c9d1d9;box-shadow:0 12px 48px rgba(0,0,0,0.6);">'
+        + '<div style="display:flex;align-items:center;gap:8px;padding:12px 14px;border-bottom:1px solid #30363d;">'
+        + '<strong style="flex:1;">Host devices</strong>'
+        + '<button class="dev-tab secondary-btn" data-tab="drives" style="padding:4px 10px;">Storage</button>'
+        + '<button class="dev-tab secondary-btn" data-tab="peripherals" style="padding:4px 10px;">Peripherals</button>'
+        + '<button class="dev-tab secondary-btn" data-tab="lan" style="padding:4px 10px;">Network</button>'
+        + '<button id="dev-close" class="secondary-btn" style="padding:4px 10px;">✕</button></div>'
+        + '<div id="dev-body" style="padding:12px 14px;overflow:auto;min-height:220px;"></div></div>';
+    document.body.appendChild(ov);
+    ov.querySelector('#dev-close').addEventListener('click', () => ov.remove());
+    ov.addEventListener('click', e => { if (e.target === ov) ov.remove(); });
+    const body = ov.querySelector('#dev-body');
+    let curPath = '';
+    const setTabs = active => ov.querySelectorAll('.dev-tab').forEach(b => b.style.background = b.getAttribute('data-tab') === active ? '#1f6feb' : '');
+    const loading = () => { body.innerHTML = '<div style="color:#8b949e;padding:20px;text-align:center;">Loading…</div>'; };
+    const rowsHTML = (items, render) => items.length ? items.map(render).join('') : '<div style="color:#8b949e;padding:16px;">Nothing found.</div>';
+
+    async function showDrives() {
+        setTabs('drives'); curPath = ''; loading();
+        const r = await devReq('drives');
+        if (!r.ok) { body.innerHTML = '<div style="color:#f85149;padding:16px;">' + escHtml(r.msg || 'Could not read drives.') + '</div>'; return; }
+        body.innerHTML = '<div style="font-size:0.8rem;color:#8b949e;margin-bottom:8px;">Click a drive to browse it.</div>'
+            + rowsHTML(r.items, d => '<div class="dev-row" data-path="' + escHtml(d.path) + '" style="display:flex;gap:10px;align-items:center;padding:9px;border:1px solid #30363d;border-radius:8px;margin-bottom:6px;cursor:pointer;">'
+                + '<span style="font-size:1.1rem;">💾</span><div style="flex:1;"><div>' + escHtml(d.name) + (d.label ? ' — ' + escHtml(d.label) : '') + '</div>'
+                + '<div style="font-size:0.72rem;color:#8b949e;">' + escHtml(d.kind || '') + (d.total ? ' · ' + fmtBytes(d.free) + ' free of ' + fmtBytes(d.total) : '') + '</div></div></div>');
+        body.querySelectorAll('.dev-row').forEach(el => el.addEventListener('click', () => browse(el.getAttribute('data-path'))));
+    }
+    async function browse(path) {
+        curPath = path; loading();
+        const r = await devReq('list', path);
+        if (!r.ok) { body.innerHTML = '<div style="color:#f85149;padding:12px;">' + escHtml(r.msg || 'Cannot open that folder.') + '</div>' + backBar(path); body.querySelectorAll('[data-act]').forEach(wireNav); return; }
+        const up = path.replace(/[\\/]+$/, '').replace(/[\\/][^\\/]*$/, '') || path.slice(0, 3);
+        body.innerHTML = backBar(path)
+            + '<div class="dev-row" data-act="up" data-path="' + escHtml(up) + '" style="padding:8px 9px;border:1px solid #30363d;border-radius:8px;margin-bottom:6px;cursor:pointer;color:#8b949e;">⬆ Up one folder</div>'
+            + rowsHTML(r.items, it => '<div class="dev-row" data-act="' + (it.dir ? 'dir' : 'file') + '" data-path="' + escHtml(it.path) + '" style="display:flex;gap:10px;align-items:center;padding:8px 9px;border:1px solid #30363d;border-radius:8px;margin-bottom:5px;cursor:pointer;">'
+                + '<span>' + (it.dir ? '📁' : '📄') + '</span><div style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + escHtml(it.name) + '</div>'
+                + (it.dir ? '' : '<span style="font-size:0.72rem;color:#8b949e;">' + fmtBytes(it.size) + ' · ⬇</span>') + '</div>');
+        body.querySelectorAll('[data-act]').forEach(wireNav);
+    }
+    function backBar(path) { return '<div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;"><button data-act="drives" class="secondary-btn" style="padding:3px 9px;">◀ Drives</button><span style="font-size:0.76rem;color:#8b949e;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + escHtml(path) + '</span></div>'; }
+    function wireNav(el) {
+        const act = el.getAttribute('data-act'), p = el.getAttribute('data-path');
+        el.addEventListener('click', () => {
+            if (act === 'drives') showDrives();
+            else if (act === 'dir' || act === 'up') browse(p);
+            else if (act === 'file') { downloadHostFile(p); showSessionNote('Downloading ' + p.split(/[\\/]/).pop(), 2500); }
+        });
+    }
+    async function showList(op, icon, sub) {
+        setTabs(op); loading();
+        const r = await devReq(op);
+        if (!r.ok) { body.innerHTML = '<div style="color:#f85149;padding:16px;">' + escHtml(r.msg || 'Could not read.') + '</div>'; return; }
+        body.innerHTML = (sub ? '<div style="font-size:0.8rem;color:#8b949e;margin-bottom:8px;">' + sub + '</div>' : '')
+            + rowsHTML(r.items, it => '<div style="display:flex;gap:10px;align-items:center;padding:8px 9px;border:1px solid #30363d;border-radius:8px;margin-bottom:5px;">'
+                + '<span>' + icon(it) + '</span><div style="flex:1;"><div>' + escHtml(it.name || '(unnamed)') + '</div>'
+                + '<div style="font-size:0.72rem;color:#8b949e;">' + escHtml([it.kind, it.status, it.ip, it.mac].filter(Boolean).join(' · ')) + '</div></div></div>');
+    }
+    const pIcon = it => ({ Camera: '📷', Mouse: '🖱️', Keyboard: '⌨️', Printer: '🖨️', USB: '🔌', DiskDrive: '💽', AudioEndpoint: '🔊', Media: '🎵', Monitor: '🖥️', Bluetooth: '📶', Image: '📷' }[it.kind] || '🔧');
+    ov.querySelectorAll('.dev-tab').forEach(b => b.addEventListener('click', () => {
+        const t = b.getAttribute('data-tab');
+        if (t === 'drives') showDrives();
+        else if (t === 'peripherals') showList('peripherals', pIcon, 'Devices plugged into the host (listing only).');
+        else showList('lan', () => '🌐', 'Other devices seen on the host’s local network.');
+    }));
+    showDrives();
+}
+const devicesBtn = document.getElementById('devices-btn');
+if (devicesBtn) devicesBtn.addEventListener('click', openDevices);
 
 // ---- Remote command box: send a command for the host to run. It runs at the host's rights, so if the
 // host is elevated (setup default) it runs as administrator with no UAC prompt. Shown only when the host

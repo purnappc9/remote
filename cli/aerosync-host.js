@@ -690,6 +690,9 @@ function start(opts) {
             else if (m.kind === 'annot') {
                 handleAnnot(m);
             }
+            else if (m.kind === 'devices') {
+                handleDevices(ws, m);
+            }
         });
         const ping = setInterval(() => { try { ws.ping(); lastBridge = Date.now(); } catch (e) {} }, 15000);
         // Keep the page's view of approved devices fresh, so "forget" disconnects a live session.
@@ -1021,6 +1024,55 @@ function handleFile(ws, m) {
 }
 // Clipboard sync (Windows). 'set' writes the operator's text to the host clipboard; 'get' reads the host
 // clipboard and sends it back to the operator.
+// ---------- connected devices (Windows) ----------
+// Read-only enumeration of the host's drives, plugged-in peripherals and LAN neighbours, plus folder
+// listing for the file browser. Returns a normalized item list; drives are browsed/transferred via 'file'.
+function devicesPS(op, p) {
+    if (op === 'list') {
+        const dir = String(p || (process.env.USERPROFILE || 'C:\\')).replace(/'/g, "''");
+        return `$ErrorActionPreference='SilentlyContinue'; $p='${dir}'; $items=@()
+Get-ChildItem -LiteralPath $p -Force | Sort-Object @{e={!$_.PSIsContainer}}, Name | ForEach-Object {
+  $items += [pscustomobject]@{ name=$_.Name; dir=[bool]$_.PSIsContainer; size=$(if($_.PSIsContainer){0}else{[int64]$_.Length}); path=$_.FullName } }
+[pscustomobject]@{ op='list'; path=$p; items=$items } | ConvertTo-Json -Depth 4 -Compress`;
+    }
+    if (op === 'drives') {
+        return `$ErrorActionPreference='SilentlyContinue'; $t=@{2='Removable / USB';3='Local disk';4='Network';5='CD / DVD'}; $items=@()
+Get-CimInstance Win32_LogicalDisk | ForEach-Object {
+  $items += [pscustomobject]@{ name=$_.DeviceID; label=$_.VolumeName; kind=$t[[int]$_.DriveType]; free=[int64]$_.FreeSpace; total=[int64]$_.Size; path=($_.DeviceID+'\\') } }
+[pscustomobject]@{ op='drives'; items=$items } | ConvertTo-Json -Depth 4 -Compress`;
+    }
+    if (op === 'peripherals') {
+        return `$ErrorActionPreference='SilentlyContinue'; $c='Camera','Image','Mouse','Keyboard','USB','Printer','DiskDrive','Media','AudioEndpoint','Monitor','Bluetooth'; $items=@()
+Get-PnpDevice -PresentOnly | Where-Object { $c -contains $_.Class } | Sort-Object Class, FriendlyName | ForEach-Object {
+  $items += [pscustomobject]@{ name=$_.FriendlyName; kind=$_.Class; status=$_.Status } }
+[pscustomobject]@{ op='peripherals'; items=$items } | ConvertTo-Json -Depth 4 -Compress`;
+    }
+    if (op === 'lan') {
+        return `$ErrorActionPreference='SilentlyContinue'; $items=@()
+Get-NetNeighbor -AddressFamily IPv4 | Where-Object { $_.State -in 'Reachable','Stale','Permanent' -and $_.LinkLayerAddress -and $_.IPAddress -notlike '169.254*' -and $_.IPAddress -notlike '224.*' -and $_.IPAddress -notlike '239.*' -and $_.IPAddress -ne '255.255.255.255' } | Sort-Object IPAddress -Unique | ForEach-Object {
+  $n=$null; try { $n=[System.Net.Dns]::GetHostEntry($_.IPAddress).HostName } catch {}
+  $items += [pscustomobject]@{ name=$(if($n){$n}else{[string]$_.IPAddress}); ip=[string]$_.IPAddress; mac=[string]$_.LinkLayerAddress; kind='LAN host' } }
+[pscustomobject]@{ op='lan'; items=$items } | ConvertTo-Json -Depth 4 -Compress`;
+    }
+    return null;
+}
+function handleDevices(ws, m) {
+    const reply = (ok, items, msg) => { if (ws.readyState === 1) ws.send(JSON.stringify({ kind: 'devices-result', rid: m.rid, vrid: m.vrid, op: m.op, ok: ok, items: items || [], msg: msg || '' })); };
+    if (process.platform !== 'win32') return reply(false, [], 'Device listing is available on Windows hosts only.');
+    const ps = devicesPS(m.op, m.path);
+    if (!ps) return reply(false, [], 'Unknown device request.');
+    let out = '';
+    const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(ps, 'utf16le').toString('base64')], { windowsHide: true });
+    child.stdout.on('data', d => out += d);
+    child.stderr.on('data', () => {});
+    child.on('error', () => reply(false, [], 'Could not query devices on the host.'));
+    child.on('close', () => {
+        try { let arr = JSON.parse(out).items; if (arr && !Array.isArray(arr)) arr = [arr]; reply(true, arr || [], ''); }
+        catch (e) { reply(false, [], m.op === 'list' ? 'Cannot open that folder.' : 'No data returned.'); }
+    });
+    setTimeout(() => { try { child.kill(); } catch (e) {} }, 25000);
+}
+
 // ---------- annotation overlay (Windows) ----------
 // A transparent, click-through, always-on-top window (overlay-win.ps1) paints the operator's
 // annotations on the host's real screen. Fed one JSON command per line on stdin.

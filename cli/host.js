@@ -92,6 +92,9 @@
         } else if (m.kind === 'clipboard-data') {
             const conn = pendingCmd.get(m.rid);
             if (conn) { pendingCmd.delete(m.rid); try { conn.send({ type: 'system', action: 'clipboard-data', rid: m.vrid, text: m.text || '' }); } catch (e) {} }
+        } else if (m.kind === 'devices-result') {
+            const conn = pendingCmd.get(m.rid);
+            if (conn) { pendingCmd.delete(m.rid); try { conn.send({ type: 'system', action: 'devices-result', rid: m.vrid, op: m.op, ok: !!m.ok, items: m.items || [], msg: m.msg || '' }); } catch (e) {} }
         } else if (m.kind === 'file-begin' || m.kind === 'file-chunk') {
             const conn = pendingCmd.get(m.rid);  // keep the mapping until the transfer ends
             if (conn) { try { conn.send({ type: 'system', action: m.kind, rid: m.vrid, name: m.name, size: m.size, data: m.data }); } catch (e) {} }
@@ -319,6 +322,11 @@
                             const hrid = conn.__fmap[data.rid];
                             if (hrid) ws.send(JSON.stringify({ kind: 'file', op: data.action, data: data.data, rid: hrid, vrid: data.rid }));
                         }
+                    } else if (data.type === 'devices') {
+                        // Enumerate the host's drives, plugged-in peripherals and LAN, or list a folder for the file browser.
+                        if (!ws || ws.readyState !== 1) return;
+                        const hrid = ++nextCmdId; pendingCmd.set(hrid, conn);
+                        ws.send(JSON.stringify({ kind: 'devices', op: data.op, path: data.path, rid: hrid, vrid: data.rid }));
                     }
                 }
                 // Annotation overlay: the operator draws on the host's real screen to guide the person there.
