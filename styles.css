@@ -593,3 +593,8 @@ video {
     background: #000;
     border-radius: 0;
 }
+
+/* Annotation toolbar buttons */
+.annot-tool { background:#21262d; border:1px solid #30363d; color:#c9d1d9; border-radius:7px; padding:3px 9px; font-size:0.95rem; cursor:pointer; line-height:1.2; }
+.annot-tool.active { background:#1f6feb; border-color:#1f6feb; color:#fff; }
+#annot-canvas.hidden, #annot-bar.hidden { display:none; }

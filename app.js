@@ -1564,6 +1564,114 @@ const modeBtn = document.getElementById('mobile-mode-btn');
 let touchMode = 'direct'; // 'direct' | 'trackpad'
 let dtStart = null, dtMoved = false, dtTwo = false, dtScrollY = 0;
 
+// ---------- Annotation: draw on the host's screen to guide them ----------
+// The viewer draws on a canvas over the video; each shape is sent (normalized 0..1 to the shared
+// screen) over the data channel. A native host paints them on its real screen; everyone also sees
+// them echoed in the video. Shapes auto-fade; the laser is a transient dot.
+const annotBtn = document.getElementById('annot-btn');
+const annotCanvas = document.getElementById('annot-canvas');
+const annotBar = document.getElementById('annot-bar');
+const annotColorInput = document.getElementById('annot-color');
+const ANNOT_TTL = 6000;         // ms a drawn shape stays before fading
+let annotOn = false, annotTool = 'laser', annotColor = '#ff3b30';
+let annotShapes = [];           // {shape,color,pts:[{x,y}],born} in normalized coords
+let annotDrawing = null;        // in-progress shape
+let annotRAF = 0, lastLaserSend = 0;
+
+function annotSend(msg) { if (dataConnection && dataConnection.open) { try { dataConnection.send(Object.assign({ type: 'annot' }, msg)); } catch (e) {} } }
+function videoContentBox(w, h) {
+    const vr = (remoteVideo.videoWidth || 16) / (remoteVideo.videoHeight || 9), cr = w / h;
+    let dw = w, dh = h, ox = 0, oy = 0;
+    if (vr > cr) { dh = w / vr; oy = (h - dh) / 2; } else { dw = h * vr; ox = (w - dw) / 2; }
+    return { ox, oy, dw, dh };
+}
+function annotResize() {
+    const r = annotCanvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+    annotCanvas.width = Math.round(r.width * dpr); annotCanvas.height = Math.round(r.height * dpr);
+    const ctx = annotCanvas.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+function drawShape(ctx, box, s, alpha) {
+    const P = p => ({ x: box.ox + p.x * box.dw, y: box.oy + p.y * box.dh });
+    ctx.save(); ctx.globalAlpha = alpha; ctx.strokeStyle = s.color; ctx.fillStyle = s.color; ctx.lineWidth = 3; ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    const pts = s.pts.map(P);
+    if (s.shape === 'pen') { ctx.beginPath(); pts.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)); ctx.stroke(); }
+    else if (s.shape === 'rect' && pts.length > 1) { ctx.strokeRect(Math.min(pts[0].x, pts[1].x), Math.min(pts[0].y, pts[1].y), Math.abs(pts[1].x - pts[0].x), Math.abs(pts[1].y - pts[0].y)); }
+    else if (s.shape === 'ellipse' && pts.length > 1) { ctx.beginPath(); ctx.ellipse((pts[0].x + pts[1].x) / 2, (pts[0].y + pts[1].y) / 2, Math.abs(pts[1].x - pts[0].x) / 2, Math.abs(pts[1].y - pts[0].y) / 2, 0, 0, 2 * Math.PI); ctx.stroke(); }
+    else if (s.shape === 'arrow' && pts.length > 1) {
+        const a = pts[0], b = pts[1], ang = Math.atan2(b.y - a.y, b.x - a.x), h = 14;
+        ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(b.x, b.y); ctx.lineTo(b.x - h * Math.cos(ang - 0.4), b.y - h * Math.sin(ang - 0.4));
+        ctx.lineTo(b.x - h * Math.cos(ang + 0.4), b.y - h * Math.sin(ang + 0.4)); ctx.closePath(); ctx.fill();
+    } else if (s.shape === 'laser' && pts.length) { ctx.globalAlpha = alpha; ctx.beginPath(); ctx.arc(pts[0].x, pts[0].y, 9, 0, 2 * Math.PI); ctx.fill(); }
+    ctx.restore();
+}
+function annotRender() {
+    annotRAF = 0;
+    if (!annotOn) return;
+    const ctx = annotCanvas.getContext('2d'), r = annotCanvas.getBoundingClientRect();
+    const box = videoContentBox(r.width, r.height), now = Date.now();
+    ctx.clearRect(0, 0, r.width, r.height);
+    annotShapes = annotShapes.filter(s => s.shape === 'laser' ? (now - s.born < 1200) : (now - s.born < ANNOT_TTL + 600));
+    for (const s of annotShapes) {
+        const age = now - s.born, life = s.shape === 'laser' ? 1200 : ANNOT_TTL;
+        drawShape(ctx, box, s, age < life ? 1 : Math.max(0, 1 - (age - life) / 600));
+    }
+    if (annotDrawing) drawShape(ctx, box, annotDrawing, 1);
+    if (annotShapes.length || annotDrawing) scheduleAnnot();
+}
+function scheduleAnnot() { if (!annotRAF) annotRAF = requestAnimationFrame(annotRender); }
+
+function setAnnot(on) {
+    annotOn = on;
+    annotCanvas.classList.toggle('hidden', !on);
+    annotBar.classList.toggle('hidden', !on);
+    if (annotBtn) annotBtn.classList.toggle('active', on);
+    if (on) { annotResize(); scheduleAnnot(); } else { annotShapes = []; annotDrawing = null; annotSend({ op: 'clear' }); }
+}
+if (annotBtn) annotBtn.addEventListener('click', () => { if (isConnected) setAnnot(!annotOn); });
+if (annotColorInput) annotColorInput.addEventListener('input', () => { annotColor = annotColorInput.value; });
+document.querySelectorAll('.annot-tool').forEach(b => b.addEventListener('click', () => {
+    annotTool = b.getAttribute('data-tool');
+    document.querySelectorAll('.annot-tool').forEach(x => x.classList.toggle('active', x === b));
+}));
+const annotClearBtn = document.getElementById('annot-clear');
+if (annotClearBtn) annotClearBtn.addEventListener('click', () => { annotShapes = []; annotDrawing = null; annotSend({ op: 'clear' }); scheduleAnnot(); });
+const annotDoneBtn = document.getElementById('annot-done');
+if (annotDoneBtn) annotDoneBtn.addEventListener('click', () => setAnnot(false));
+window.addEventListener('resize', () => { if (annotOn) { annotResize(); scheduleAnnot(); } });
+
+if (annotCanvas) {
+    annotCanvas.addEventListener('pointerdown', e => {
+        if (!annotOn) return;
+        annotCanvas.setPointerCapture(e.pointerId);
+        const p = pointToVideo(e.clientX, e.clientY);
+        if (annotTool === 'laser') { annotShapes.push({ shape: 'laser', color: annotColor, pts: [p], born: Date.now() }); annotSend({ op: 'laser', pt: p, color: annotColor }); scheduleAnnot(); return; }
+        annotDrawing = { shape: annotTool, color: annotColor, pts: annotTool === 'pen' ? [p] : [p, p], born: Date.now() };
+        scheduleAnnot();
+    });
+    annotCanvas.addEventListener('pointermove', e => {
+        if (!annotOn) return;
+        const p = pointToVideo(e.clientX, e.clientY);
+        if (annotTool === 'laser' && (e.buttons || e.pressure)) {
+            annotShapes.push({ shape: 'laser', color: annotColor, pts: [p], born: Date.now() });
+            const t = Date.now(); if (t - lastLaserSend > 40) { annotSend({ op: 'laser', pt: p, color: annotColor }); lastLaserSend = t; }
+            scheduleAnnot(); return;
+        }
+        if (!annotDrawing) return;
+        if (annotTool === 'pen') annotDrawing.pts.push(p); else annotDrawing.pts[1] = p;
+        scheduleAnnot();
+    });
+    const finishStroke = () => {
+        if (!annotDrawing) return;
+        const s = annotDrawing; annotDrawing = null; s.born = Date.now();
+        annotShapes.push(s);
+        annotSend({ op: 'draw', shape: s.shape, pts: s.pts, color: s.color, ttl: ANNOT_TTL });
+        scheduleAnnot();
+    };
+    annotCanvas.addEventListener('pointerup', finishStroke);
+    annotCanvas.addEventListener('pointercancel', () => { annotDrawing = null; });
+}
+
 function pointToVideo(clientX, clientY) {
     const rect = videoRect();
     const vr = remoteVideo.videoWidth / remoteVideo.videoHeight;

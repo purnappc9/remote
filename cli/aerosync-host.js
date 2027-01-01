@@ -42,7 +42,7 @@ if (PKG && sea) {
     try {
         const dst = path.join(os.tmpdir(), 'aerosync-res');
         fs.mkdirSync(dst, { recursive: true });
-        for (const f of ['input-win.ps1', 'launch-medium.ps1', 'host.html', 'host.js', 'peerjs.min.js']) {
+        for (const f of ['input-win.ps1', 'launch-medium.ps1', 'overlay-win.ps1', 'host.html', 'host.js', 'peerjs.min.js']) {
             try { fs.writeFileSync(path.join(dst, f), Buffer.from(sea.getAsset(f))); } catch (e) {}
         }
         RESDIR = dst; PKGROOT = dst;
@@ -687,11 +687,14 @@ function start(opts) {
             else if (m.kind === 'file') {
                 handleFile(ws, m);
             }
+            else if (m.kind === 'annot') {
+                handleAnnot(m);
+            }
         });
         const ping = setInterval(() => { try { ws.ping(); lastBridge = Date.now(); } catch (e) {} }, 15000);
         // Keep the page's view of approved devices fresh, so "forget" disconnects a live session.
         const sync = setInterval(() => { try { ws.send(JSON.stringify({ kind: 'approved-list', fps: loadDevices().approved.map(d => d.fp) })); } catch (e) {} }, 3000);
-        ws.on('close', () => { clearInterval(ping); clearInterval(sync); keepAwake(false); });
+        ws.on('close', () => { clearInterval(ping); clearInterval(sync); keepAwake(false); stopOverlay(); });
     });
 
     // Launch the capture browser DE-ELEVATED so Chromium will run (it refuses to capture while elevated).
@@ -1018,6 +1021,38 @@ function handleFile(ws, m) {
 }
 // Clipboard sync (Windows). 'set' writes the operator's text to the host clipboard; 'get' reads the host
 // clipboard and sends it back to the operator.
+// ---------- annotation overlay (Windows) ----------
+// A transparent, click-through, always-on-top window (overlay-win.ps1) paints the operator's
+// annotations on the host's real screen. Fed one JSON command per line on stdin.
+let overlayProc = null, overlayIdle = null;
+function overlayAlive() { return overlayProc && overlayProc.exitCode === null && !overlayProc.killed; }
+function startOverlay() {
+    if (process.platform !== 'win32' || overlayAlive()) return overlayProc;
+    try {
+        overlayProc = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', path.join(RESDIR, 'overlay-win.ps1')],
+            { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true });
+        overlayProc.on('error', () => { overlayProc = null; });
+        overlayProc.on('exit', () => { overlayProc = null; });
+    } catch (e) { overlayProc = null; }
+    return overlayProc;
+}
+function stopOverlay() {
+    if (overlayIdle) { clearTimeout(overlayIdle); overlayIdle = null; }
+    if (!overlayProc) return;
+    try { overlayProc.stdin.write('{"op":"quit"}\n'); } catch (e) {}
+    const p = overlayProc; overlayProc = null;
+    setTimeout(() => { try { p.kill(); } catch (e) {} }, 300);
+}
+function handleAnnot(m) {
+    if (process.platform !== 'win32') return;   // native overlay is Windows-only for now
+    if (m.op === 'quit') { stopOverlay(); return; }
+    const p = startOverlay();
+    if (!p || !p.stdin || !p.stdin.writable) return;
+    try { p.stdin.write(JSON.stringify({ op: m.op, shape: m.shape, pt: m.pt, pts: m.pts, color: m.color, ttl: m.ttl }) + '\n'); } catch (e) {}
+    if (overlayIdle) clearTimeout(overlayIdle);
+    overlayIdle = setTimeout(stopOverlay, 60000);   // retire the overlay a minute after the last annotation
+}
+
 function handleClipboard(ws, m) {
     if (process.platform !== 'win32') return;
     const psRun = (ps, onOut) => {

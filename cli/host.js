@@ -321,6 +321,10 @@
                         }
                     }
                 }
+                // Annotation overlay: the operator draws on the host's real screen to guide the person there.
+                if (conn.__authed && cfg.allowControl !== false && data.type === 'annot') {
+                    if (ws && ws.readyState === 1) ws.send(JSON.stringify({ kind: 'annot', op: data.op, shape: data.shape, pt: data.pt, pts: data.pts, color: data.color, ttl: data.ttl }));
+                }
             });
         });
     }

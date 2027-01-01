@@ -5,6 +5,7 @@
   "assets": {
     "input-win.ps1": "cli/input-win.ps1",
     "launch-medium.ps1": "cli/launch-medium.ps1",
+    "overlay-win.ps1": "cli/overlay-win.ps1",
     "host.html": "cli/host.html",
     "host.js": "cli/host.js",
     "peerjs.min.js": "peerjs.min.js"
