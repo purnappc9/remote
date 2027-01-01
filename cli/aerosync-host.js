@@ -809,6 +809,13 @@ function autostart(on) {
     console.log('Autostart on: the host starts hidden every time you sign in to Windows.');
     console.log('Start it now in the background with:  aerosync-host bg');
 }
+// After an interactive setup, close the terminal window the user opened. Kills only the parent
+// shell PID (not its whole tree), so the detached background host keeps running; waits a few
+// seconds first so the "ready" summary is readable. Win32 + real terminal only (never in scripts).
+function closeTerminalSoon() {
+    if (process.platform !== 'win32' || !isInteractive() || !process.ppid) return;
+    try { spawn('cmd.exe', ['/c', `ping -n 6 127.0.0.1 >nul & taskkill /PID ${process.ppid} /F >nul 2>&1`], { detached: true, stdio: 'ignore', windowsHide: true }).unref(); } catch (e) {}
+}
 function background() {
     const live = livePid();
     if (live) { console.log(`AeroSync host already running (pid ${live}). Use "aerosync-host status" or "aerosync-host stop".`); return; }
@@ -1274,6 +1281,7 @@ switch (cmd) {
             QUIET = false;
             printReady(c);
             if (PKG && !(c.access && c.access.hash)) console.log('  Tip: set a connect password so only you can connect -> aerosync-host set-password\n');
+            closeTerminalSoon();   // interactive terminal: close the window a few seconds after setup
         };
         // First run with no username and a real terminal -> ask, instead of dumping syntax.
         if (!setupUser && !c.username && isInteractive()) {

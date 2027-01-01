@@ -706,31 +706,68 @@ function initPeer(customId = null, isRetry = false) {
 }
 
 // Host Mode: Start Sharing
+const switchShareBtn = document.getElementById('switch-share-btn');
+const stopShareBtn = document.getElementById('stop-share-btn');
+
+function showShareControls(active) {
+    startShareBtn.classList.toggle('hidden', active);
+    if (switchShareBtn) switchShareBtn.classList.toggle('hidden', !active);
+    if (stopShareBtn) stopShareBtn.classList.toggle('hidden', !active);
+}
+
+function stopSharing(userInitiated) {
+    if (localStream) { try { localStream.getTracks().forEach(t => t.stop()); } catch (e) {} localStream = null; }
+    if (mediaCall) { try { mediaCall.close(); } catch (e) {} mediaCall = null; }
+    showShareControls(false);
+    hostStatusText.textContent = userInitiated ? 'Screen sharing stopped. Click Start Sharing to share again.' : 'Screen sharing stopped.';
+    hostStatusMsg.style.color = '#8b949e';
+}
+
 startShareBtn.addEventListener('click', async () => {
     try {
         localStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
         hostStatusText.textContent = 'Sharing active. Waiting for client to connect...';
         hostStatusMsg.style.color = '#58a6ff';
-        startShareBtn.classList.add('hidden');
+        showShareControls(true);
         if (pendingClientId && peer && peer.open) {
             hostStatusText.textContent = 'Client connected, sending stream...';
             handleActiveCall(peer.call(pendingClientId, localStream));
             pendingClientId = null; pendingConn = null;
         }
-        
-        // If user manually stops sharing via browser UI
-        localStream.getVideoTracks()[0].onended = () => {
-            hostStatusText.textContent = 'Screen sharing stopped.';
-            hostStatusMsg.style.color = '#8b949e';
-            startShareBtn.classList.remove('hidden');
-            if (mediaCall) mediaCall.close();
-            localStream = null;
-        };
+        // If the user stops sharing via the browser's own "Stop sharing" bar.
+        localStream.getVideoTracks()[0].onended = () => stopSharing(false);
     } catch (err) {
         console.error('Display capture error:', err);
         hostStatusText.textContent = 'Permission denied for screen share.';
         hostStatusMsg.style.color = '#f85149';
     }
+});
+
+if (stopShareBtn) stopShareBtn.addEventListener('click', () => stopSharing(true));
+
+// Switch to a different screen/window without dropping the connection: swap the video track live.
+if (switchShareBtn) switchShareBtn.addEventListener('click', async () => {
+    let next;
+    try { next = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false }); }
+    catch (err) { return; }   // user cancelled the picker — keep the current share
+    const newTrack = next.getVideoTracks()[0];
+    const oldStream = localStream;
+    localStream = next;
+    // Replace the outgoing track on the live call so the viewer sees the new screen with no reconnect.
+    let replaced = false;
+    try {
+        const pc = mediaCall && mediaCall.peerConnection;
+        const sender = pc && pc.getSenders().find(s => s.track && s.track.kind === 'video');
+        if (sender) { await sender.replaceTrack(newTrack); replaced = true; }
+    } catch (e) { replaced = false; }
+    if (oldStream) { try { oldStream.getTracks().forEach(t => t.stop()); } catch (e) {} }
+    if (!replaced && pendingClientId && peer && peer.open) {   // no live call yet — (re)place the call
+        handleActiveCall(peer.call(pendingClientId, localStream));
+        pendingClientId = null; pendingConn = null;
+    }
+    newTrack.onended = () => stopSharing(false);
+    hostStatusText.textContent = 'Now sharing a different screen.';
+    hostStatusMsg.style.color = '#58a6ff';
 });
 
 function handleActiveCall(call) {
