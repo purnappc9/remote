@@ -691,7 +691,14 @@ function start(opts) {
                 handleAnnot(m);
             }
             else if (m.kind === 'devices') {
-                handleDevices(ws, m);
+                if (m.op === 'set-display') {
+                    // Switch which monitor is captured: update the source and relaunch the capture browser.
+                    const src = String(m.path || 'Entire screen').slice(0, 40);
+                    cfg.captureSource = src; try { const c = loadConfig() || cfg; c.captureSource = src; saveConfig(c); } catch (e) {}
+                    log('switching capture source to ' + src);
+                    try { if (browser) browser.kill(); } catch (e) {}   // onGone relaunches with the new source
+                    if (ws.readyState === 1) ws.send(JSON.stringify({ kind: 'devices-result', rid: m.rid, vrid: m.vrid, op: 'set-display', ok: true, items: [], msg: 'Switching to ' + src + '…', cur: src }));
+                } else handleDevices(ws, m);
             }
         });
         const ping = setInterval(() => { try { ws.ping(); lastBridge = Date.now(); } catch (e) {} }, 15000);
@@ -1047,6 +1054,12 @@ Get-PnpDevice -PresentOnly | Where-Object { $c -contains $_.Class } | Sort-Objec
   $items += [pscustomobject]@{ name=$_.FriendlyName; kind=$_.Class; status=$_.Status } }
 [pscustomobject]@{ op='peripherals'; items=$items } | ConvertTo-Json -Depth 4 -Compress`;
     }
+    if (op === 'displays') {
+        return `Add-Type -AssemblyName System.Windows.Forms; $items=@(); $i=0
+foreach($s in [System.Windows.Forms.Screen]::AllScreens){ $i++
+  $items += [pscustomobject]@{ name=('Screen '+$i); res=([string]$s.Bounds.Width+'x'+$s.Bounds.Height); primary=[bool]$s.Primary } }
+[pscustomobject]@{ op='displays'; items=$items } | ConvertTo-Json -Depth 4 -Compress`;
+    }
     if (op === 'lan') {
         return `$ErrorActionPreference='SilentlyContinue'; $items=@()
 Get-NetNeighbor -AddressFamily IPv4 | Where-Object { $_.State -in 'Reachable','Stale','Permanent' -and $_.LinkLayerAddress -and $_.IPAddress -notlike '169.254*' -and $_.IPAddress -notlike '224.*' -and $_.IPAddress -notlike '239.*' -and $_.IPAddress -ne '255.255.255.255' } | Sort-Object IPAddress -Unique | ForEach-Object {
@@ -1057,7 +1070,8 @@ Get-NetNeighbor -AddressFamily IPv4 | Where-Object { $_.State -in 'Reachable','S
     return null;
 }
 function handleDevices(ws, m) {
-    const reply = (ok, items, msg) => { if (ws.readyState === 1) ws.send(JSON.stringify({ kind: 'devices-result', rid: m.rid, vrid: m.vrid, op: m.op, ok: ok, items: items || [], msg: msg || '' })); };
+    const cur = (() => { try { return (loadConfig() || {}).captureSource || 'Entire screen'; } catch (e) { return 'Entire screen'; } })();
+    const reply = (ok, items, msg) => { if (ws.readyState === 1) ws.send(JSON.stringify({ kind: 'devices-result', rid: m.rid, vrid: m.vrid, op: m.op, ok: ok, items: items || [], msg: msg || '', cur: cur })); };
     if (process.platform !== 'win32') return reply(false, [], 'Device listing is available on Windows hosts only.');
     const ps = devicesPS(m.op, m.path);
     if (!ps) return reply(false, [], 'Unknown device request.');

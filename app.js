@@ -1223,6 +1223,7 @@ function openDevices() {
     ov.innerHTML = '<div style="background:#161b22;border:1px solid #30363d;border-radius:12px;width:min(94vw,640px);max-height:86vh;display:flex;flex-direction:column;color:#c9d1d9;box-shadow:0 12px 48px rgba(0,0,0,0.6);">'
         + '<div style="display:flex;align-items:center;gap:8px;padding:12px 14px;border-bottom:1px solid #30363d;">'
         + '<strong style="flex:1;">Host devices</strong>'
+        + '<button class="dev-tab secondary-btn" data-tab="displays" style="padding:4px 10px;">Screens</button>'
         + '<button class="dev-tab secondary-btn" data-tab="drives" style="padding:4px 10px;">Storage</button>'
         + '<button class="dev-tab secondary-btn" data-tab="peripherals" style="padding:4px 10px;">Peripherals</button>'
         + '<button class="dev-tab secondary-btn" data-tab="lan" style="padding:4px 10px;">Network</button>'
@@ -1278,13 +1279,31 @@ function openDevices() {
                 + '<div style="font-size:0.72rem;color:#8b949e;">' + escHtml([it.kind, it.status, it.ip, it.mac].filter(Boolean).join(' · ')) + '</div></div></div>');
     }
     const pIcon = it => ({ Camera: '📷', Mouse: '🖱️', Keyboard: '⌨️', Printer: '🖨️', USB: '🔌', DiskDrive: '💽', AudioEndpoint: '🔊', Media: '🎵', Monitor: '🖥️', Bluetooth: '📶', Image: '📷' }[it.kind] || '🔧');
+    async function showScreens() {
+        setTabs('displays'); loading();
+        const r = await devReq('displays');
+        if (!r.ok) { body.innerHTML = '<div style="color:#f85149;padding:16px;">' + escHtml(r.msg || 'Could not read displays.') + '</div>'; return; }
+        const cur = r.cur || 'Entire screen';
+        const opts = [{ name: 'Entire screen', res: 'primary / default' }].concat(r.items || []);
+        body.innerHTML = '<div style="font-size:0.8rem;color:#8b949e;margin-bottom:8px;">Pick which monitor the host shares. Switching reconnects the view for a moment.</div>'
+            + opts.map(d => { const active = d.name === cur; return '<div class="dev-screen" data-src="' + escHtml(d.name) + '" style="display:flex;gap:10px;align-items:center;padding:10px;border:1px solid ' + (active ? '#1f6feb' : '#30363d') + ';border-radius:8px;margin-bottom:6px;cursor:pointer;">'
+                + '<span style="font-size:1.1rem;">🖥️</span><div style="flex:1;"><div>' + escHtml(d.name) + (d.primary ? ' (primary)' : '') + (active ? ' — now sharing' : '') + '</div>'
+                + '<div style="font-size:0.72rem;color:#8b949e;">' + escHtml(d.res || '') + '</div></div>' + (active ? '<span style="color:#1f6feb;">●</span>' : '') + '</div>'; }).join('');
+        body.querySelectorAll('.dev-screen').forEach(el => el.addEventListener('click', async () => {
+            const src = el.getAttribute('data-src');
+            await devReq('set-display', src);
+            showSessionNote('Switching to ' + src + ' — the view will reconnect shortly.', 4000);
+            ov.remove();
+        }));
+    }
     ov.querySelectorAll('.dev-tab').forEach(b => b.addEventListener('click', () => {
         const t = b.getAttribute('data-tab');
-        if (t === 'drives') showDrives();
+        if (t === 'displays') showScreens();
+        else if (t === 'drives') showDrives();
         else if (t === 'peripherals') showList('peripherals', pIcon, 'Devices plugged into the host (listing only).');
         else showList('lan', () => '🌐', 'Other devices seen on the host’s local network.');
     }));
-    showDrives();
+    showScreens();
 }
 const devicesBtn = document.getElementById('devices-btn');
 if (devicesBtn) devicesBtn.addEventListener('click', openDevices);
