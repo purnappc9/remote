@@ -63,9 +63,15 @@ jobs:
       - name: Verify the SEA actually runs (fail the build if the payload is dead)
         shell: pwsh
         run: |
-          $v = (& dist/aerosync-host.exe version 2>&1 | Out-String).Trim()
-          Write-Output "exe reports: $v"
-          if ($v -notmatch '^\d+\.\d+\.\d+') { Write-Error "SEA is broken - 'version' did not print a version"; exit 1 }
+          $expected = (node -p "require('./package.json').version").Trim()
+          $out = (& dist/aerosync-host.exe version 2>&1 | Out-String)
+          $size = (Get-Item dist/aerosync-host.exe).Length
+          Write-Output "expected version: $expected"
+          Write-Output "exe size: $size"
+          Write-Output "exe output: $out"
+          # A working SEA prints the package version; a dead payload prints a node crash ('Cannot find module .../version',
+          # 'Node.js vX') which never contains the package version. Match the exact version anywhere in the output.
+          if ($out -notmatch [regex]::Escape($expected)) { Write-Error "SEA is broken - 'version' did not contain $expected"; exit 1 }
       - name: Attach the .exe to the release
         uses: softprops/action-gh-release@v2
         with:
