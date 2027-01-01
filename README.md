@@ -31,11 +31,10 @@ Needs **Node.js 18+** and Microsoft Edge or Google Chrome (already on Windows).
 
 ```bash
 npm install -g aerosync-host
-aerosync-host set-user purna      # pick a name you'll type to connect
-aerosync-host setup               # register + autostart + run hidden in background
+aerosync-host                     # guided setup: asks a username, then registers + runs hidden
 ```
 
-`setup` prints the device’s **Username** and **UID**, turns on autostart (starts hidden every time you sign in to Windows), and launches it.
+Running `aerosync-host` on a fresh install asks for a **username** (the name you’ll type to connect) and a PC name, approves one Windows prompt, turns on autostart (starts hidden every time you sign in), and launches it — then prints a one-line “ready” summary. Prefer one command with no prompts? `aerosync-host setup purna`.
 
 > On Windows PowerShell, if `npm` is blocked by the execution policy, use `npm.cmd` instead of `npm`.
 
@@ -117,8 +116,8 @@ Then connect to any of them by typing its name (or bookmark a one‑tap link per
 
 | Command | What it does |
 |---|---|
-| `aerosync-host` | run in this window (shows the log) |
-| `aerosync-host setup` | register + autostart + start in background |
+| `aerosync-host` | fresh install: guided setup; afterwards: run in this window (shows the log) |
+| `aerosync-host setup [name]` | register + autostart + start in background (asks for a username if none given) |
 | `aerosync-host set-user <name>` | connect by a username/email instead of a random ID |
 | `aerosync-host info` | show Username, UID and ID |
 | `aerosync-host status` | running? + last log lines |

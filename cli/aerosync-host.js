@@ -22,6 +22,7 @@ function selfArgs(cmd) { return PKG ? [cmd] : [__filename, cmd]; }
 // Edition namespace: the npm build and the standalone .exe keep fully separate state, autostart task and
 // port, so both can be installed and run on one machine without colliding, and uninstalling one leaves the
 // other running.
+let QUIET = false;   // set during guided setup to suppress step-by-step status chatter
 const EDITION_DIR = PKG ? '.aerosync-exe' : '.aerosync';
 const DEFAULT_PORT = PKG ? 47812 : 47811;
 const HOME = path.join(os.homedir(), EDITION_DIR);
@@ -804,6 +805,7 @@ function autostart(on) {
     if (taskExists()) { console.log('This PC already starts AeroSync as administrator at sign-in (elevated mode). Leaving that in place; to change it: aerosync-host unelevate'); return; }
     const cmd = PKG ? `""${process.execPath}"" start` : `""${process.execPath}"" ""${__filename}"" start`;
     fs.writeFileSync(f, `CreateObject("WScript.Shell").Run "${cmd}", 0, False\r\n`);
+    if (QUIET) return;
     console.log('Autostart on: the host starts hidden every time you sign in to Windows.');
     console.log('Start it now in the background with:  aerosync-host bg');
 }
@@ -814,11 +816,11 @@ function background() {
     if (process.platform === 'win32' && taskExists()) spawnSync('schtasks', ['/Run', '/TN', TASK_NAME], { windowsHide: true });
     else if (process.platform === 'win32' && fs.existsSync(startupFile())) spawn('wscript.exe', [startupFile()], opts).unref();
     else spawn(process.execPath, selfArgs('start'), opts).unref();
-    console.log('Host started in the background. Log: ' + LOGFILE);
+    if (!QUIET) console.log('Host started in the background. Log: ' + LOGFILE);
 }
 function stop() {
     const pid = livePid();
-    if (!pid) { console.log(killLeftovers() ? 'Host stopped.' : 'No running host found.'); try { fs.unlinkSync(PIDFILE); } catch (e) {} return; }
+    if (!pid) { const k = killLeftovers(); if (!QUIET) console.log(k ? 'Host stopped.' : 'No running host found.'); try { fs.unlinkSync(PIDFILE); } catch (e) {} return; }
     // The host runs as administrator (elevated mode): a normal shell can't kill it, so ask for admin once.
     if (process.platform === 'win32' && !isElevated() && taskExists()) {
         console.log('This host runs as administrator; a permission prompt will appear to stop it.');
@@ -1140,7 +1142,7 @@ function runAdminStep(name, apply) {
 }
 function elevate() {
     const r = runAdminStep('elevate', elevateApply);
-    if (r && r.startsWith('ok')) {
+    if (r && r.startsWith('ok') && !QUIET) {
         console.log('Done. AeroSync now runs as administrator at every sign-in, so it can control apps that run as admin.');
         console.log('Note: it still cannot show the Windows lock screen or UAC prompts - that is a separate, bigger change.');
         console.log('To undo: aerosync-host unelevate');
@@ -1216,6 +1218,24 @@ function parseArgs(argv) {
     return { opts, pos };
 }
 
+// Read a visible line of input (for the guided setup).
+function promptLine(q, def) {
+    return new Promise(resolve => {
+        const rl = require('readline').createInterface({ input: process.stdin, output: process.stdout });
+        rl.question(q, ans => { rl.close(); resolve(((ans || '').trim()) || def || ''); });
+    });
+}
+function isInteractive() { return !!(process.stdin.isTTY && process.stdout.isTTY); }
+// Compact "you're live" summary — the one thing a user needs after setup, instead of the full info dump.
+function printReady(c) {
+    const unames = (Array.isArray(c.usernames) && c.usernames.length) ? c.usernames : (c.username ? [c.username] : []);
+    console.log('');
+    console.log('  \u2713 AeroSync is running on this PC.');
+    if (unames.length) console.log('    Connect: open ' + WEB_CLIENT + ' , type "' + unames[0] + '", then pick this PC.');
+    if (PKG && c.sessionId) console.log('    or Session ID ' + c.sessionId + (c.access && c.access.hash ? ' + your password' : '  (set one: aerosync-host set-password)'));
+    console.log('    Details: aerosync-host info   \u2022   Stop: aerosync-host stop');
+    console.log('');
+}
 // Read a line without echoing it (for passwords typed interactively).
 function promptHidden(q) {
     return new Promise(resolve => {
@@ -1227,31 +1247,45 @@ function promptHidden(q) {
 }
 
 const { opts, pos } = parseArgs(process.argv.slice(2));
-const cmd = pos[0] || 'start';
+let cmd = pos[0] || 'start';
+// Fresh install, typed `aerosync-host` in a real terminal with nothing configured yet -> guide them
+// through setup instead of silently starting an identity-less host. The autostart task runs
+// `start` non-interactively, so it is unaffected.
+if (!pos[0] && isInteractive() && !livePid()) {
+    const c0 = loadConfig();
+    if (!(c0 && (c0.username || (Array.isArray(c0.usernames) && c0.usernames.length)))) cmd = 'setup';
+}
 switch (cmd) {
     case 'start': start(opts); break;
     case 'setup': {
         const c = ensureConfig(opts);
-        const setupUser = (opts.user || pos.slice(1).join(' ')).trim(); // one-step: aerosync-host setup <username>
-        if (setupUser) { const nid = aeroId(setupUser); if (nid) { c.username = setupUser; c.id = nid; c.usernames = [setupUser]; delete c.__new; saveConfig(c); } }
-        if (opts.name && c.name !== opts.name) { c.name = opts.name.slice(0, 40); delete c.__new; saveConfig(c); }
-        if (PKG && opts.pw && String(opts.pw).trim().length >= 4) { c.access = hashPassword(String(opts.pw).trim()); delete c.__new; saveConfig(c); }
-        printInfo(c);
-        if (PKG && !(c.access && c.access.hash)) console.log('Set a connect password so only you can connect:  aerosync-host set-password');
-        // Admin mode is ON by default on Windows (so the host can control admin apps). One UAC
-        // approval at setup; the scheduled task keeps it elevated at every sign-in afterward.
-        // Opt out with: aerosync-host setup <name> --no-admin
-        if (process.platform === 'win32' && !opts.noAdmin) {
-            console.log('\nSetting up admin mode so this host can control administrator apps.');
-            console.log('A Windows permission prompt will appear - click Yes (one time).');
-            elevate();   // triggers the one UAC, registers the elevated autostart, starts elevated
-            console.log('Done. On any device, open the web client and type the username above to connect.');
+        let setupUser = (opts.user || pos.slice(1).join(' ')).trim();   // one-step: aerosync-host setup <username>
+        // Bring the host online with as little on screen as possible, then print one compact summary.
+        const finishSetup = () => {
+            if (setupUser) { const nid = aeroId(setupUser); if (nid) { c.username = setupUser; c.id = nid; c.usernames = [setupUser]; delete c.__new; saveConfig(c); } }
+            if (opts.name && c.name !== opts.name) { c.name = opts.name.slice(0, 40); delete c.__new; saveConfig(c); }
+            if (PKG && opts.pw && String(opts.pw).trim().length >= 4) { c.access = hashPassword(String(opts.pw).trim()); delete c.__new; saveConfig(c); }
+            QUIET = true;   // suppress the step-by-step autostart/background/elevate chatter
+            if (process.platform === 'win32' && !opts.noAdmin) {
+                console.log('  One Windows permission prompt will appear - click Yes.');
+                elevate();   // one UAC, registers the elevated autostart, starts elevated
+            } else {
+                autostart(true); stop(); background();
+            }
+            QUIET = false;
+            printReady(c);
+            if (PKG && !(c.access && c.access.hash)) console.log('  Tip: set a connect password so only you can connect -> aerosync-host set-password\n');
+        };
+        // First run with no username and a real terminal -> ask, instead of dumping syntax.
+        if (!setupUser && !c.username && isInteractive()) {
+            (async () => {
+                console.log('\nAeroSync host setup\n');
+                while (!aeroId(setupUser)) setupUser = await promptLine('  Username others type to reach this PC: ');
+                if (!opts.name) { const dn = await promptLine('  A name for this PC [' + (c.name || os.hostname()) + ']: ', c.name || os.hostname()); if (dn) c.name = dn.slice(0, 40); }
+                finishSetup();
+            })();
         } else {
-            autostart(true);
-            stop();
-            background();
-            console.log('Done (normal mode). On any device, open the web client and type the username above to connect.');
-            if (process.platform === 'win32') console.log('Tip: run "aerosync-host elevate" later to add admin-app control.');
+            finishSetup();
         }
         break;
     }
